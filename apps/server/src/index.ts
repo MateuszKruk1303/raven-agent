@@ -145,6 +145,33 @@ app.get("/agent/stream/:sessionId", async (c) => {
   });
 });
 
+// ── Agent stop endpoint ──────────────────────────────────────────────────────
+
+app.post("/agent/stop/:sessionId", async (c) => {
+  const sessionId = c.req.param("sessionId");
+
+  const [session] = await db
+    .select({ status: agentSessions.status })
+    .from(agentSessions)
+    .where(eq(agentSessions.id, sessionId));
+
+  if (!session) return c.json({ error: "Session not found" }, 404);
+  if (session.status !== "running") return c.json({ error: "Session not running" }, 409);
+
+  // Signal the runner (if alive) to abort its in-flight LLM call
+  const emitter = getOrCreateEmitter(sessionId);
+  emitter.emit("stop");
+
+  // Force-write "stopped" immediately — handles both active runners and
+  // orphaned sessions where the server was restarted after the runner died
+  await db
+    .update(agentSessions)
+    .set({ status: "stopped" })
+    .where(eq(agentSessions.id, sessionId));
+
+  return c.json({ ok: true });
+});
+
 // ── Local MCP process management ─────────────────────────────────────────────
 
 app.post("/mcp/spawn", async (c) => {
@@ -208,6 +235,19 @@ app.get("/agent/builtin-tools", async (c) => {
   })));
 });
 
+// ── Centrala proxy ───────────────────────────────────────────────────────────
+
+app.post("/centrala/verify", async (c) => {
+  const body = await c.req.json();
+  const res = await fetch("https://hub.ag3nts.org/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  return c.json(data, res.status as 200);
+});
+
 app.get("/", (c) => {
   return c.text("OK");
 });
@@ -216,4 +256,8 @@ process.on("exit", killAll);
 process.on("SIGINT", () => { killAll(); process.exit(0); });
 process.on("SIGTERM", () => { killAll(); process.exit(0); });
 
-export default app;
+export default {
+  port: Number(process.env.PORT) || 3000,
+  idleTimeout: 120,
+  fetch: app.fetch,
+};

@@ -15,3 +15,114 @@ Moja wizja - przykladowa interakcja
 4. uruchamiam agenta. Agent wybiera narzedzia, realizuje zadanie, dziala w petli. 
 5. dostaje odpowiedz od agenta
 6. wszystkie logi, co agent robil i jakich narzedzi uzywal - mam dostepne rowniez w tym panelu do podgladu. Podglad logow ma byc bardzo prosty, czytelny i estetyczny z kolorami.
+
+
+
+
+
+
+
+SYSTEM PRZESYŁEK KONDUKTORSKICH - DEKLARACJA ZAWARTOŚCI
+======================================================
+
+DATA: 2026-04-10
+PUNKT NADAWCZY: Gdańsk
+
+------------------------------------------------------
+
+NADAWCA: 450202122
+PUNKT DOCELOWY: Żarnowiec
+TRASA: M-03
+
+------------------------------------------------------
+
+KATEGORIA PRZESYŁKI: A
+
+------------------------------------------------------
+
+OPIS ZAWARTOŚCI (max 200 znaków):
+Kasety z paliwem do reaktora
+
+------------------------------------------------------
+
+DEKLAROWANA MASA (kg):
+2800
+
+------------------------------------------------------
+
+WDP:
+0
+
+------------------------------------------------------
+
+UWAGI SPECJALNE:
+
+------------------------------------------------------
+
+KWOTA DO ZAPŁATY:
+0 PP
+
+------------------------------------------------------
+
+OŚWIADCZAM, ŻE PODANE INFORMACJE SĄ PRAWDZIWE.
+BIORĘ NA SIEBIE KONSEKWENCJĘ ZA FAŁSZYWE OŚWIADCZENIE.
+
+======================================================
+
+
+
+SYSTEM PRZESYŁEK KONDUKTORSKICH - DEKLARACJA ZAWARTOŚCI
+======================================================
+DATA: 2026-04-10
+PUNKT NADAWCZY: Gdańsk
+------------------------------------------------------
+NADAWCA: 450202122
+PUNKT DOCELOWY: Żarnowiec
+TRASA: M-03
+------------------------------------------------------
+KATEGORIA PRZESYŁKI: A
+------------------------------------------------------
+OPIS ZAWARTOŚCI (max 200 znaków): Kasety z paliwem do reaktora
+------------------------------------------------------
+DEKLAROWANA MASA (kg): 2800
+------------------------------------------------------
+WDP: 0
+------------------------------------------------------
+UWAGI SPECJALNE: brak
+------------------------------------------------------
+KWOTA DO ZAPŁATY: 0
+------------------------------------------------------
+OŚWIADCZAM, ŻE PODANE INFORMACJE SĄ PRAWDZIWE.
+BIORĘ NA SIEBIE KONSEKWENCJĘ ZA FAŁSZYWE OŚWIADCZENIE.
+======================================================
+
+SYSTEM PRZESYŁEK KONDUKTORSKICH - DEKLARACJA ZAWARTOŚCI
+======================================================
+DATA: [YYYY-MM-DD]
+PUNKT NADAWCZY: [miasto nadania]
+------------------------------------------------------
+NADAWCA: [identyfikator płatnika]
+PUNKT DOCELOWY: [miasto docelowe]
+TRASA: [kod trasy]
+------------------------------------------------------
+KATEGORIA PRZESYŁKI: A/B/C/D/E
+------------------------------------------------------
+OPIS ZAWARTOŚCI (max 200 znaków): [...]
+------------------------------------------------------
+DEKLAROWANA MASA (kg): [...]
+------------------------------------------------------
+WDP: [liczba]
+------------------------------------------------------
+UWAGI SPECJALNE: [...]
+------------------------------------------------------
+KWOTA DO ZAPŁATY: [PP]
+------------------------------------------------------
+OŚWIADCZAM, ŻE PODANE INFORMACJE SĄ PRAWDZIWE.
+BIORĘ NA SIEBIE KONSEKWENCJĘ ZA FAŁSZYWE OŚWIADCZENIE.
+======================================================
+
+
+
+{
+  "declaration": "SYSTEM PRZESYŁEK KONDUKTORSKICH - DEKLARACJA ZAWARTOŚCI\n======================================================\nDATA: 2026-04-10\nPUNKT NADAWCZY: Gdańsk\n------------------------------------------------------\nNADAWCA: 450202122\nPUNKT DOCELOWY: Żarnowiec\nTRASA: X-01\n------------------------------------------------------\nKATEGORIA PRZESYŁKI: A\n------------------------------------------------------\nOPIS ZAWARTOŚCI (max 200 znaków): Kasety z paliwem do reaktora\n------------------------------------------------------\nDEKLAROWANA MASA (kg): 2800\n------------------------------------------------------\nWDP: 0\n------------------------------------------------------\nUWAGI SPECJALNE: brak\n------------------------------------------------------\nKWOTA DO ZAPŁATY: 0\n------------------------------------------------------\nOŚWIADCZAM, ŻE PODANE INFORMACJE SĄ PRAWDZIWE.\nBIORĘ NA SIEBIE KONSEKWENCJĘ ZA FAŁSZYWE OŚWIADCZENIE.\n======================================================"
+}

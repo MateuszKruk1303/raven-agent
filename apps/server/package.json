@@ -10,8 +10,8 @@
     "start": "bun run dist/index.mjs"
   },
   "dependencies": {
-    "openai": "^4.104.0",
     "@hono/trpc-server": "^0.4.0",
+    "@mendable/firecrawl-js": "^4.18.1",
     "@modelcontextprotocol/sdk": "^1.15.0",
     "@raven-agent/api": "workspace:*",
     "@raven-agent/auth": "workspace:*",
@@ -22,6 +22,7 @@
     "dotenv": "catalog:",
     "drizzle-orm": "^0.45.1",
     "hono": "catalog:",
+    "openai": "^4.104.0",
     "zod": "catalog:"
   },
   "devDependencies": {

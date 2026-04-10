@@ -1,0 +1,13 @@
+{
+  "id": "mntdeien-6o1iz",
+  "crawledUrl": "https://hub.ag3nts.org/dane/doc/poziomy.md",
+  "crawledAt": "2026-04-10T20:40:35.054Z",
+  "totalPages": 1,
+  "totalAssets": 0,
+  "errors": 0,
+  "directory": "/Users/mati/Documents/Projekty/AI_AGENT/raven-agent/apps/server/scraping/result-scraping-mntdeien-6o1iz",
+  "pages": [
+    "001_hub_ag3nts_org_dane_doc_poziomy_md.txt"
+  ],
+  "assets": []
+}

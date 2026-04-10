@@ -6,8 +6,9 @@ import { eq, inArray } from "drizzle-orm";
 import OpenAI from "openai";
 import { getOrCreateEmitter, removeEmitter } from "./emitter.js";
 import { getBuiltinTool } from "./tools/index.js";
+import type { ToolContext } from "./tools/types.js";
 
-const MAX_ITERATIONS = 10;
+const MAX_ITERATIONS = 30;
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 
 export async function runAgent(sessionId: string, openrouterApiKey: string) {
@@ -44,6 +45,14 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
     .set({ status: "running" })
     .where(eq(agentSessions.id, sessionId));
 
+  let aborted = false;
+  const abortController = new AbortController();
+  const onStop = () => {
+    aborted = true;
+    abortController.abort();
+  };
+  emitter.once("stop", onStop);
+
   const model = session.model ?? "anthropic/claude-sonnet-4-6";
 
   const client = new OpenAI({
@@ -59,7 +68,10 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
 
   try {
     const tools: OpenAI.ChatCompletionTool[] = [];
-    const toolHandlers = new Map<string, (args: Record<string, unknown>) => Promise<string>>();
+    const toolHandlers = new Map<
+      string,
+      (args: Record<string, unknown>, context: ToolContext) => Promise<string>
+    >();
 
     // Built-in tools
     const enabledToolIds = JSON.parse(session.enabledToolIds) as string[];
@@ -82,8 +94,13 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       for (const server of servers) {
         if (!server.url) continue;
         try {
-          const mcpClient = new Client({ name: "raven-agent", version: "1.0.0" });
-          const transport = new StreamableHTTPClientTransport(new URL(server.url));
+          const mcpClient = new Client({
+            name: "raven-agent",
+            version: "1.0.0",
+          });
+          const transport = new StreamableHTTPClientTransport(
+            new URL(server.url),
+          );
           await mcpClient.connect(transport as never);
           const { tools: mcpTools } = await mcpClient.listTools();
 
@@ -98,9 +115,15 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
             };
             tools.push(openAiTool);
             const capturedClient = mcpClient;
-            toolHandlers.set(t.name, async (args) => {
-              const result = await capturedClient.callTool({ name: t.name, arguments: args });
-              const content = result.content as Array<{ type: string; text?: string }>;
+            toolHandlers.set(t.name, async (args, _context) => {
+              const result = await capturedClient.callTool({
+                name: t.name,
+                arguments: args,
+              });
+              const content = result.content as Array<{
+                type: string;
+                text?: string;
+              }>;
               return content
                 .filter((c) => c.type === "text")
                 .map((c) => c.text ?? "")
@@ -135,14 +158,18 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
     let finalResponse = "";
 
     for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
+      if (aborted) break;
       await log("iteration", { i: iteration, max: MAX_ITERATIONS });
 
-      const response = await client.chat.completions.create({
-        model,
-        messages,
-        tools: tools.length > 0 ? tools : undefined,
-        tool_choice: tools.length > 0 ? "auto" : undefined,
-      });
+      const response = await client.chat.completions.create(
+        {
+          model,
+          messages,
+          tools: tools.length > 0 ? tools : undefined,
+          tool_choice: tools.length > 0 ? "auto" : undefined,
+        },
+        { signal: abortController.signal, timeout: 120_000 },
+      );
 
       const choice = response.choices[0];
       if (!choice) break;
@@ -151,12 +178,18 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       messages.push(assistantMessage);
 
       if (assistantMessage.content?.trim()) {
-        await log("llm_message", { role: "assistant", content: assistantMessage.content });
+        await log("llm_message", {
+          role: "assistant",
+          content: assistantMessage.content,
+        });
         finalResponse = assistantMessage.content;
       }
 
       // Stop if no tool calls or model said stop
-      if (choice.finish_reason === "stop" || !assistantMessage.tool_calls?.length) {
+      if (
+        choice.finish_reason === "stop" ||
+        !assistantMessage.tool_calls?.length
+      ) {
         break;
       }
 
@@ -168,12 +201,16 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
         let args: Record<string, unknown> = {};
 
         try {
-          args = JSON.parse(toolCall.function.arguments) as Record<string, unknown>;
+          args = JSON.parse(toolCall.function.arguments) as Record<
+            string,
+            unknown
+          >;
           await log("tool_call", { name: toolCall.function.name, args });
 
           const handler = toolHandlers.get(toolCall.function.name);
-          if (!handler) throw new Error(`Unknown tool: ${toolCall.function.name}`);
-          result = await handler(args);
+          if (!handler)
+            throw new Error(`Unknown tool: ${toolCall.function.name}`);
+          result = await handler(args, { sessionId });
 
           await log("tool_result", {
             name: toolCall.function.name,
@@ -181,7 +218,10 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
           });
         } catch (err) {
           result = `Error: ${err instanceof Error ? err.message : String(err)}`;
-          await log("error", { context: toolCall.function.name, message: result });
+          await log("error", {
+            context: toolCall.function.name,
+            message: result,
+          });
         }
 
         messages.push({
@@ -192,20 +232,33 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       }
     }
 
-    await db
-      .update(agentSessions)
-      .set({ status: "completed", result: finalResponse })
-      .where(eq(agentSessions.id, sessionId));
-
-    await log("response", { message: finalResponse });
+    if (!aborted) {
+      await db
+        .update(agentSessions)
+        .set({ status: "completed", result: finalResponse })
+        .where(eq(agentSessions.id, sessionId));
+      await log("response", { message: finalResponse });
+    }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    await db
-      .update(agentSessions)
-      .set({ status: "error", result: message })
-      .where(eq(agentSessions.id, sessionId));
-    await log("error", { context: "agent", message });
+    // aborted = true means the throw came from AbortController — not a real error
+    if (!aborted) {
+      const message = err instanceof Error ? err.message : String(err);
+      await db
+        .update(agentSessions)
+        .set({ status: "error", result: message })
+        .where(eq(agentSessions.id, sessionId));
+      await log("error", { context: "agent", message });
+    }
   } finally {
+    emitter.off("stop", onStop);
+    if (aborted) {
+      await db
+        .update(agentSessions)
+        .set({ status: "stopped" })
+        .where(eq(agentSessions.id, sessionId))
+        .catch(() => {});
+      await log("info", { message: "Agent stopped by user" }).catch(() => {});
+    }
     for (const c of mcpClients) {
       await c.close().catch(() => {});
     }

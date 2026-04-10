@@ -12,16 +12,20 @@ import { Textarea } from "@raven-agent/ui/components/textarea";
 import { env } from "@raven-agent/env/web";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
+import { useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { trpc } from "@/utils/trpc";
 import { DEFAULT_MODEL, OPENROUTER_MODELS, PROVIDERS } from "@/lib/models";
+
+const STORAGE_KEY = "agent_form";
 
 const statusColors = {
   pending: "secondary",
   running: "warning",
   completed: "success",
   error: "destructive",
+  stopped: "secondary",
 } as const;
 
 const statusLabels = {
@@ -29,23 +33,68 @@ const statusLabels = {
   running: "Running…",
   completed: "Done",
   error: "Error",
+  stopped: "Stopped",
 } as const;
+
+type FormValues = {
+  systemPromptMode: "select" | "custom";
+  selectedPromptId: string;
+  customPrompt: string;
+  task: string;
+  model: string;
+  customModel: string;
+  useCustomModel: boolean;
+  selectedTools: string[];
+  selectedMcp: string[];
+};
+
+function loadFromStorage(): Partial<FormValues> {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+const DEFAULTS: FormValues = {
+  systemPromptMode: "custom",
+  selectedPromptId: "",
+  customPrompt:
+    "You are a helpful AI assistant. Complete the given task step by step, using available tools when needed.",
+  task: "",
+  model: DEFAULT_MODEL,
+  customModel: "",
+  useCustomModel: false,
+  selectedTools: [],
+  selectedMcp: [],
+};
 
 export default function AgentPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
 
-  const [systemPromptMode, setSystemPromptMode] = useState<"select" | "custom">("custom");
-  const [selectedPromptId, setSelectedPromptId] = useState<string>("");
-  const [customPrompt, setCustomPrompt] = useState(
-    "You are a helpful AI assistant. Complete the given task step by step, using available tools when needed.",
-  );
-  const [task, setTask] = useState("");
-  const [model, setModel] = useState(DEFAULT_MODEL);
-  const [customModel, setCustomModel] = useState("");
-  const [useCustomModel, setUseCustomModel] = useState(false);
-  const [selectedTools, setSelectedTools] = useState<Set<string>>(new Set());
-  const [selectedMcp, setSelectedMcp] = useState<Set<string>>(new Set());
+  const { register, control, setValue, getValues, handleSubmit } = useForm<FormValues>({
+    defaultValues: { ...DEFAULTS, ...loadFromStorage() },
+  });
+
+  const values = useWatch({ control });
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(values));
+    } catch {}
+  }, [values]);
+
+  const systemPromptMode = values.systemPromptMode ?? "custom";
+  const selectedPromptId = values.selectedPromptId ?? "";
+  const customPrompt = values.customPrompt ?? DEFAULTS.customPrompt;
+  const model = values.model ?? DEFAULT_MODEL;
+  const customModel = values.customModel ?? "";
+  const useCustomModel = values.useCustomModel ?? false;
+  const selectedTools = values.selectedTools ?? [];
+  const selectedMcp = values.selectedMcp ?? [];
+  const task = values.task ?? "";
 
   const { data: prompts = [] } = useQuery(trpc.systemPrompts.list.queryOptions());
   const { data: tools = [] } = useQuery(trpc.tools.list.queryOptions());
@@ -75,7 +124,7 @@ export default function AgentPage() {
     systemPromptMode === "select" && selectedPrompt ? selectedPrompt.content : customPrompt;
   const effectiveModel = useCustomModel ? customModel.trim() : model;
 
-  const handleRun = async () => {
+  const onSubmit = async () => {
     if (!task.trim()) { toast.error("Please enter a task"); return; }
     if (!effectivePrompt.trim()) { toast.error("Please enter a system prompt"); return; }
     if (!effectiveModel) { toast.error("Please select or enter a model"); return; }
@@ -86,8 +135,8 @@ export default function AgentPage() {
         systemPromptContent: effectivePrompt,
         task: task.trim(),
         model: effectiveModel,
-        enabledToolIds: [...selectedTools],
-        enabledMcpServerIds: [...selectedMcp],
+        enabledToolIds: selectedTools,
+        enabledMcpServerIds: selectedMcp,
       });
 
       await fetch(`${env.NEXT_PUBLIC_SERVER_URL}/agent/execute`, {
@@ -103,19 +152,37 @@ export default function AgentPage() {
     }
   };
 
-  const toggleTool = (name: string) =>
-    setSelectedTools((prev) => {
-      const next = new Set(prev);
-      next.has(name) ? next.delete(name) : next.add(name);
-      return next;
-    });
+  const toggleTool = (name: string) => {
+    const next = selectedTools.includes(name)
+      ? selectedTools.filter((t) => t !== name)
+      : [...selectedTools, name];
+    setValue("selectedTools", next);
+  };
 
-  const toggleMcp = (id: string) =>
-    setSelectedMcp((prev) => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
-    });
+  const toggleMcp = (id: string) => {
+    const next = selectedMcp.includes(id)
+      ? selectedMcp.filter((m) => m !== id)
+      : [...selectedMcp, id];
+    setValue("selectedMcp", next);
+  };
+
+  const handleReuseConfig = (s: (typeof sessions)[number]) => {
+    const toolIds = JSON.parse(s.enabledToolIds) as string[];
+    const mcpIds = JSON.parse(s.enabledMcpServerIds) as string[];
+
+    const isPreset = OPENROUTER_MODELS.some((m) => m.id === s.model);
+    setValue("useCustomModel", !isPreset);
+    if (isPreset) setValue("model", s.model);
+    else setValue("customModel", s.model);
+
+    setValue("systemPromptMode", "custom");
+    setValue("customPrompt", s.systemPromptContent);
+    setValue("task", s.task);
+    setValue("selectedTools", toolIds);
+    setValue("selectedMcp", mcpIds);
+
+    toast.success("Config loaded from session");
+  };
 
   return (
     <div className="flex h-full overflow-hidden">
@@ -135,10 +202,9 @@ export default function AgentPage() {
           <div className="space-y-2">
             <Label className="text-xs font-medium">Model</Label>
 
-            {/* Provider tabs */}
             <div className="flex flex-wrap gap-1 mb-1">
               <button
-                onClick={() => setUseCustomModel(false)}
+                onClick={() => setValue("useCustomModel", false)}
                 className={`text-[10px] px-2 py-0.5 rounded-none border transition-colors ${
                   !useCustomModel
                     ? "border-primary bg-primary/10 text-primary"
@@ -148,7 +214,7 @@ export default function AgentPage() {
                 Preset
               </button>
               <button
-                onClick={() => setUseCustomModel(true)}
+                onClick={() => setValue("useCustomModel", true)}
                 className={`text-[10px] px-2 py-0.5 rounded-none border transition-colors ${
                   useCustomModel
                     ? "border-primary bg-primary/10 text-primary"
@@ -162,8 +228,7 @@ export default function AgentPage() {
             {useCustomModel ? (
               <div className="space-y-1">
                 <Input
-                  value={customModel}
-                  onChange={(e) => setCustomModel(e.target.value)}
+                  {...register("customModel")}
                   placeholder="anthropic/claude-sonnet-4-6"
                   className="font-mono"
                 />
@@ -181,11 +246,8 @@ export default function AgentPage() {
               </div>
             ) : (
               <div className="space-y-2">
-                {/* Grouped by provider */}
                 {PROVIDERS.map((provider) => {
-                  const providerModels = OPENROUTER_MODELS.filter(
-                    (m) => m.provider === provider,
-                  );
+                  const providerModels = OPENROUTER_MODELS.filter((m) => m.provider === provider);
                   return (
                     <div key={provider}>
                       <p className="text-[10px] text-muted-foreground uppercase font-medium mb-1">
@@ -195,7 +257,7 @@ export default function AgentPage() {
                         {providerModels.map((m) => (
                           <button
                             key={m.id}
-                            onClick={() => setModel(m.id)}
+                            onClick={() => setValue("model", m.id)}
                             className={`text-left px-2.5 py-1.5 border text-xs transition-colors rounded-none ${
                               model === m.id
                                 ? "border-primary bg-primary/10 text-primary"
@@ -219,8 +281,7 @@ export default function AgentPage() {
 
             {!useCustomModel && (
               <p className="text-[10px] text-muted-foreground font-mono">
-                Selected:{" "}
-                <span className="text-foreground">{model}</span>
+                Selected: <span className="text-foreground">{model}</span>
               </p>
             )}
           </div>
@@ -235,7 +296,7 @@ export default function AgentPage() {
                 {(["custom", "select"] as const).map((mode) => (
                   <button
                     key={mode}
-                    onClick={() => setSystemPromptMode(mode)}
+                    onClick={() => setValue("systemPromptMode", mode)}
                     className={`text-[10px] px-2 py-0.5 rounded-none border transition-colors ${
                       systemPromptMode === mode
                         ? "border-primary bg-primary/10 text-primary"
@@ -250,10 +311,7 @@ export default function AgentPage() {
 
             {systemPromptMode === "select" ? (
               <div className="space-y-2">
-                <Select
-                  value={selectedPromptId}
-                  onChange={(e) => setSelectedPromptId(e.target.value)}
-                >
+                <Select {...register("selectedPromptId")}>
                   <option value="">— Select a prompt —</option>
                   {prompts.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -277,8 +335,7 @@ export default function AgentPage() {
               </div>
             ) : (
               <Textarea
-                value={customPrompt}
-                onChange={(e) => setCustomPrompt(e.target.value)}
+                {...register("customPrompt")}
                 placeholder="You are a helpful AI assistant…"
                 className="min-h-[90px] font-mono text-xs"
               />
@@ -289,8 +346,7 @@ export default function AgentPage() {
           <div className="space-y-2">
             <Label className="text-xs font-medium">Task</Label>
             <Textarea
-              value={task}
-              onChange={(e) => setTask(e.target.value)}
+              {...register("task")}
               placeholder="Describe what you want the agent to do…"
               className="min-h-[80px]"
             />
@@ -301,7 +357,7 @@ export default function AgentPage() {
             <Label className="text-xs font-medium">
               Tools{" "}
               <span className="font-normal text-muted-foreground">
-                ({selectedTools.size} selected)
+                ({selectedTools.length} selected)
               </span>
             </Label>
             {tools.filter((t) => t.isEnabled).length === 0 ? (
@@ -321,7 +377,7 @@ export default function AgentPage() {
                       className="flex items-start gap-2 p-2 border border-border hover:bg-muted/30 cursor-pointer transition-colors"
                     >
                       <Checkbox
-                        checked={selectedTools.has(tool.name)}
+                        checked={selectedTools.includes(tool.name)}
                         onCheckedChange={() => toggleTool(tool.name)}
                         className="mt-0.5"
                       />
@@ -343,7 +399,7 @@ export default function AgentPage() {
               <Label className="text-xs font-medium">
                 MCP Servers{" "}
                 <span className="font-normal text-muted-foreground">
-                  ({selectedMcp.size} selected)
+                  ({selectedMcp.length} selected)
                 </span>
               </Label>
               <div className="grid grid-cols-2 gap-1.5">
@@ -353,7 +409,7 @@ export default function AgentPage() {
                     className="flex items-start gap-2 p-2 border border-border hover:bg-muted/30 cursor-pointer transition-colors"
                   >
                     <Checkbox
-                      checked={selectedMcp.has(server.id)}
+                      checked={selectedMcp.includes(server.id)}
                       onCheckedChange={() => toggleMcp(server.id)}
                       className="mt-0.5"
                     />
@@ -370,7 +426,7 @@ export default function AgentPage() {
           )}
 
           <Button
-            onClick={handleRun}
+            onClick={onSubmit}
             disabled={createSession.isPending || !task.trim() || !effectiveModel}
             className="w-full"
           >
@@ -414,6 +470,13 @@ export default function AgentPage() {
                         <Badge variant={statusColors[status] ?? "secondary"}>
                           {statusLabels[status] ?? status}
                         </Badge>
+                        <button
+                          onClick={() => handleReuseConfig(s)}
+                          title="Reuse configuration"
+                          className="text-muted-foreground hover:text-primary text-[10px] px-1"
+                        >
+                          ↺
+                        </button>
                         <button
                           onClick={() => {
                             deleteSession.mutate({ id: s.id });

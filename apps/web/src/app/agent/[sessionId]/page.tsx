@@ -4,10 +4,11 @@ import { Badge } from "@raven-agent/ui/components/badge";
 import { Button } from "@raven-agent/ui/components/button";
 import { Card, CardContent } from "@raven-agent/ui/components/card";
 import { env } from "@raven-agent/env/web";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { trpc } from "@/utils/trpc";
 
 interface LogEntry {
@@ -110,19 +111,77 @@ const statusVariant = {
   running: "warning",
   completed: "success",
   error: "destructive",
+  stopped: "secondary",
 } as const;
 
 export default function SessionPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
+  const router = useRouter();
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [done, setDone] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const seenIds = useRef(new Set<string>());
+  const evtSourceRef = useRef<EventSource | null>(null);
 
   const { data: session, refetch: refetchSession } = useQuery(
     trpc.sessions.get.queryOptions({ id: sessionId }),
   );
+
+  const createSession = useMutation(trpc.sessions.create.mutationOptions());
+
+  const handleStop = async () => {
+    setStopping(true);
+    try {
+      const res = await fetch(`${env.NEXT_PUBLIC_SERVER_URL}/agent/stop/${sessionId}`, {
+        method: "POST",
+      });
+      if (!res.ok) {
+        const body = await res.json() as { error?: string };
+        toast.error(body.error ?? "Failed to stop agent");
+        return;
+      }
+      // Close SSE immediately — don't wait for runner to emit "done"
+      evtSourceRef.current?.close();
+      evtSourceRef.current = null;
+      setStreaming(false);
+      setDone(true);
+      // Refetch session until status leaves "running"
+      const poll = setInterval(() => {
+        void refetchSession().then((res) => {
+          if (res.data?.status !== "running") clearInterval(poll);
+        });
+      }, 500);
+      setTimeout(() => clearInterval(poll), 15_000);
+    } catch {
+      toast.error("Failed to stop agent");
+    } finally {
+      setStopping(false);
+    }
+  };
+
+  const handleRetry = async () => {
+    if (!session) return;
+    try {
+      const newSession = await createSession.mutateAsync({
+        systemPromptId: session.systemPromptId ?? undefined,
+        systemPromptContent: session.systemPromptContent,
+        task: session.task,
+        model: session.model,
+        enabledToolIds: JSON.parse(session.enabledToolIds) as string[],
+        enabledMcpServerIds: JSON.parse(session.enabledMcpServerIds) as string[],
+      });
+      await fetch(`${env.NEXT_PUBLIC_SERVER_URL}/agent/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: newSession.id }),
+      });
+      router.push(`/agent/${newSession.id}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to retry");
+    }
+  };
 
   useEffect(() => {
     setStreaming(true);
@@ -130,6 +189,7 @@ export default function SessionPage() {
 
     const url = `${env.NEXT_PUBLIC_SERVER_URL}/agent/stream/${sessionId}`;
     const evtSource = new EventSource(url);
+    evtSourceRef.current = evtSource;
 
     evtSource.onmessage = (event) => {
       try {
@@ -157,6 +217,7 @@ export default function SessionPage() {
 
     return () => {
       evtSource.close();
+      evtSourceRef.current = null;
     };
   }, [sessionId, refetchSession]);
 
@@ -193,9 +254,31 @@ export default function SessionPage() {
         <Badge variant={statusVariant[status] ?? "secondary"}>
           {status === "running" && streaming ? "Running…" : status}
         </Badge>
+        {status === "running" && !done && (
+          <Button
+            variant="destructive"
+            size="sm"
+            onClick={handleStop}
+            disabled={stopping}
+            className="h-6 px-2 text-xs"
+          >
+            {stopping ? "Stopping…" : "Stop"}
+          </Button>
+        )}
+        {done && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleRetry}
+            disabled={createSession.isPending}
+            className="h-6 px-2 text-xs"
+          >
+            {createSession.isPending ? "Starting…" : "Retry"}
+          </Button>
+        )}
       </div>
 
-      {/* Logs */}
+      {/* Logs + Result */}
       <div className="flex-1 overflow-y-auto p-2 space-y-0.5 font-mono bg-background">
         {logs.length === 0 && !done && (
           <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
@@ -210,25 +293,25 @@ export default function SessionPage() {
             ─── Agent finished ───
           </div>
         )}
+
+        {done && session?.result && session.status !== "error" && (
+          <div className="border border-border rounded mt-2 p-4 bg-emerald-500/5">
+            <p className="text-[10px] font-semibold text-emerald-500 uppercase mb-1">
+              Final Response
+            </p>
+            <p className="text-xs whitespace-pre-wrap text-foreground">{session.result}</p>
+          </div>
+        )}
+
+        {done && session?.status === "error" && (
+          <div className="border border-border rounded mt-2 p-4 bg-red-500/5">
+            <p className="text-[10px] font-semibold text-red-500 uppercase mb-1">Error</p>
+            <p className="text-xs whitespace-pre-wrap text-red-400">{session.result}</p>
+          </div>
+        )}
+
         <div ref={bottomRef} />
       </div>
-
-      {/* Result */}
-      {done && session?.result && (
-        <div className="shrink-0 border-t border-border p-4 bg-emerald-500/5">
-          <p className="text-[10px] font-semibold text-emerald-500 uppercase mb-1">
-            Final Response
-          </p>
-          <p className="text-xs whitespace-pre-wrap text-foreground">{session.result}</p>
-        </div>
-      )}
-
-      {done && session?.status === "error" && (
-        <div className="shrink-0 border-t border-border p-4 bg-red-500/5">
-          <p className="text-[10px] font-semibold text-red-500 uppercase mb-1">Error</p>
-          <p className="text-xs whitespace-pre-wrap text-red-400">{session.result}</p>
-        </div>
-      )}
     </div>
   );
 }
