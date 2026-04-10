@@ -1,0 +1,437 @@
+"use client";
+
+import { Badge } from "@raven-agent/ui/components/badge";
+import { Button } from "@raven-agent/ui/components/button";
+import { Card, CardContent } from "@raven-agent/ui/components/card";
+import { Checkbox } from "@raven-agent/ui/components/checkbox";
+import { Input } from "@raven-agent/ui/components/input";
+import { Label } from "@raven-agent/ui/components/label";
+import { Select } from "@raven-agent/ui/components/select";
+import { Separator } from "@raven-agent/ui/components/separator";
+import { Textarea } from "@raven-agent/ui/components/textarea";
+import { env } from "@raven-agent/env/web";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { trpc } from "@/utils/trpc";
+import { DEFAULT_MODEL, OPENROUTER_MODELS, PROVIDERS } from "@/lib/models";
+
+const statusColors = {
+  pending: "secondary",
+  running: "warning",
+  completed: "success",
+  error: "destructive",
+} as const;
+
+const statusLabels = {
+  pending: "Pending",
+  running: "Running…",
+  completed: "Done",
+  error: "Error",
+} as const;
+
+export default function AgentPage() {
+  const router = useRouter();
+  const queryClient = useQueryClient();
+
+  const [systemPromptMode, setSystemPromptMode] = useState<"select" | "custom">("custom");
+  const [selectedPromptId, setSelectedPromptId] = useState<string>("");
+  const [customPrompt, setCustomPrompt] = useState(
+    "You are a helpful AI assistant. Complete the given task step by step, using available tools when needed.",
+  );
+  const [task, setTask] = useState("");
+  const [model, setModel] = useState(DEFAULT_MODEL);
+  const [customModel, setCustomModel] = useState("");
+  const [useCustomModel, setUseCustomModel] = useState(false);
+  const [selectedTools, setSelectedTools] = useState<Set<string>>(new Set());
+  const [selectedMcp, setSelectedMcp] = useState<Set<string>>(new Set());
+
+  const { data: prompts = [] } = useQuery(trpc.systemPrompts.list.queryOptions());
+  const { data: tools = [] } = useQuery(trpc.tools.list.queryOptions());
+  const { data: mcpServers = [] } = useQuery(trpc.mcpServers.list.queryOptions());
+  const { data: sessions = [] } = useQuery(trpc.sessions.list.queryOptions());
+
+  const seedMutation = useMutation(trpc.tools.seed.mutationOptions());
+  useEffect(() => {
+    if (tools.length === 0) {
+      fetch(`${env.NEXT_PUBLIC_SERVER_URL}/agent/builtin-tools`)
+        .then((r) => r.json())
+        .then((builtins) => {
+          seedMutation.mutate(builtins);
+          queryClient.invalidateQueries(trpc.tools.list.queryOptions());
+        })
+        .catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const createSession = useMutation(trpc.sessions.create.mutationOptions());
+  const deleteSession = useMutation(trpc.sessions.delete.mutationOptions());
+
+  const selectedPrompt =
+    systemPromptMode === "select" ? prompts.find((p) => p.id === selectedPromptId) : null;
+  const effectivePrompt =
+    systemPromptMode === "select" && selectedPrompt ? selectedPrompt.content : customPrompt;
+  const effectiveModel = useCustomModel ? customModel.trim() : model;
+
+  const handleRun = async () => {
+    if (!task.trim()) { toast.error("Please enter a task"); return; }
+    if (!effectivePrompt.trim()) { toast.error("Please enter a system prompt"); return; }
+    if (!effectiveModel) { toast.error("Please select or enter a model"); return; }
+
+    try {
+      const session = await createSession.mutateAsync({
+        systemPromptId: selectedPrompt?.id,
+        systemPromptContent: effectivePrompt,
+        task: task.trim(),
+        model: effectiveModel,
+        enabledToolIds: [...selectedTools],
+        enabledMcpServerIds: [...selectedMcp],
+      });
+
+      await fetch(`${env.NEXT_PUBLIC_SERVER_URL}/agent/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: session.id }),
+      });
+
+      toast.success("Agent started!");
+      router.push(`/agent/${session.id}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to start agent");
+    }
+  };
+
+  const toggleTool = (name: string) =>
+    setSelectedTools((prev) => {
+      const next = new Set(prev);
+      next.has(name) ? next.delete(name) : next.add(name);
+      return next;
+    });
+
+  const toggleMcp = (id: string) =>
+    setSelectedMcp((prev) => {
+      const next = new Set(prev);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
+
+  return (
+    <div className="flex h-full overflow-hidden">
+      {/* ── Left: Configuration ── */}
+      <div className="flex-1 overflow-y-auto p-4 border-r border-border">
+        <div className="max-w-2xl space-y-4">
+          <div>
+            <h1 className="text-sm font-semibold mb-0.5">New Agent Session</h1>
+            <p className="text-xs text-muted-foreground">
+              Configure system prompt, model, task and tools, then run the agent.
+            </p>
+          </div>
+
+          <Separator />
+
+          {/* Model selector */}
+          <div className="space-y-2">
+            <Label className="text-xs font-medium">Model</Label>
+
+            {/* Provider tabs */}
+            <div className="flex flex-wrap gap-1 mb-1">
+              <button
+                onClick={() => setUseCustomModel(false)}
+                className={`text-[10px] px-2 py-0.5 rounded-none border transition-colors ${
+                  !useCustomModel
+                    ? "border-primary bg-primary/10 text-primary"
+                    : "border-border text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Preset
+              </button>
+              <button
+                onClick={() => setUseCustomModel(true)}
+                className={`text-[10px] px-2 py-0.5 rounded-none border transition-colors ${
+                  useCustomModel
+                    ? "border-primary bg-primary/10 text-primary"
+                    : "border-border text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Custom ID
+              </button>
+            </div>
+
+            {useCustomModel ? (
+              <div className="space-y-1">
+                <Input
+                  value={customModel}
+                  onChange={(e) => setCustomModel(e.target.value)}
+                  placeholder="anthropic/claude-sonnet-4-6"
+                  className="font-mono"
+                />
+                <p className="text-[10px] text-muted-foreground">
+                  Any{" "}
+                  <a
+                    href="https://openrouter.ai/models"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-primary hover:underline"
+                  >
+                    OpenRouter model ID
+                  </a>
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {/* Grouped by provider */}
+                {PROVIDERS.map((provider) => {
+                  const providerModels = OPENROUTER_MODELS.filter(
+                    (m) => m.provider === provider,
+                  );
+                  return (
+                    <div key={provider}>
+                      <p className="text-[10px] text-muted-foreground uppercase font-medium mb-1">
+                        {provider}
+                      </p>
+                      <div className="grid grid-cols-2 gap-1">
+                        {providerModels.map((m) => (
+                          <button
+                            key={m.id}
+                            onClick={() => setModel(m.id)}
+                            className={`text-left px-2.5 py-1.5 border text-xs transition-colors rounded-none ${
+                              model === m.id
+                                ? "border-primary bg-primary/10 text-primary"
+                                : "border-border hover:bg-muted/40 text-foreground"
+                            }`}
+                          >
+                            <span className="font-medium">{m.name}</span>
+                            {m.description && (
+                              <span className="ml-1.5 text-[10px] opacity-60">
+                                {m.description}
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {!useCustomModel && (
+              <p className="text-[10px] text-muted-foreground font-mono">
+                Selected:{" "}
+                <span className="text-foreground">{model}</span>
+              </p>
+            )}
+          </div>
+
+          <Separator />
+
+          {/* System Prompt */}
+          <div className="space-y-2">
+            <div className="flex items-center gap-3">
+              <Label className="text-xs font-medium">System Prompt</Label>
+              <div className="flex gap-1">
+                {(["custom", "select"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    onClick={() => setSystemPromptMode(mode)}
+                    className={`text-[10px] px-2 py-0.5 rounded-none border transition-colors ${
+                      systemPromptMode === mode
+                        ? "border-primary bg-primary/10 text-primary"
+                        : "border-border text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {mode === "custom" ? "Custom" : "From library"}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {systemPromptMode === "select" ? (
+              <div className="space-y-2">
+                <Select
+                  value={selectedPromptId}
+                  onChange={(e) => setSelectedPromptId(e.target.value)}
+                >
+                  <option value="">— Select a prompt —</option>
+                  {prompts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </Select>
+                {selectedPrompt && (
+                  <div className="border border-border bg-muted/30 p-2 text-[10px] font-mono text-muted-foreground whitespace-pre-wrap max-h-28 overflow-y-auto">
+                    {selectedPrompt.content}
+                  </div>
+                )}
+                {prompts.length === 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    No prompts yet.{" "}
+                    <a href="/prompts" className="text-primary hover:underline">
+                      Add prompts →
+                    </a>
+                  </p>
+                )}
+              </div>
+            ) : (
+              <Textarea
+                value={customPrompt}
+                onChange={(e) => setCustomPrompt(e.target.value)}
+                placeholder="You are a helpful AI assistant…"
+                className="min-h-[90px] font-mono text-xs"
+              />
+            )}
+          </div>
+
+          {/* Task */}
+          <div className="space-y-2">
+            <Label className="text-xs font-medium">Task</Label>
+            <Textarea
+              value={task}
+              onChange={(e) => setTask(e.target.value)}
+              placeholder="Describe what you want the agent to do…"
+              className="min-h-[80px]"
+            />
+          </div>
+
+          {/* Tools */}
+          <div className="space-y-2">
+            <Label className="text-xs font-medium">
+              Tools{" "}
+              <span className="font-normal text-muted-foreground">
+                ({selectedTools.size} selected)
+              </span>
+            </Label>
+            {tools.filter((t) => t.isEnabled).length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                No tools available.{" "}
+                <a href="/tools" className="text-primary hover:underline">
+                  Manage tools →
+                </a>
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 gap-1.5">
+                {tools
+                  .filter((t) => t.isEnabled)
+                  .map((tool) => (
+                    <label
+                      key={tool.id}
+                      className="flex items-start gap-2 p-2 border border-border hover:bg-muted/30 cursor-pointer transition-colors"
+                    >
+                      <Checkbox
+                        checked={selectedTools.has(tool.name)}
+                        onCheckedChange={() => toggleTool(tool.name)}
+                        className="mt-0.5"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium truncate">{tool.displayName}</div>
+                        <div className="text-[10px] text-muted-foreground line-clamp-2">
+                          {tool.description}
+                        </div>
+                      </div>
+                    </label>
+                  ))}
+              </div>
+            )}
+          </div>
+
+          {/* MCP Servers */}
+          {mcpServers.length > 0 && (
+            <div className="space-y-2">
+              <Label className="text-xs font-medium">
+                MCP Servers{" "}
+                <span className="font-normal text-muted-foreground">
+                  ({selectedMcp.size} selected)
+                </span>
+              </Label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {mcpServers.map((server) => (
+                  <label
+                    key={server.id}
+                    className="flex items-start gap-2 p-2 border border-border hover:bg-muted/30 cursor-pointer transition-colors"
+                  >
+                    <Checkbox
+                      checked={selectedMcp.has(server.id)}
+                      onCheckedChange={() => toggleMcp(server.id)}
+                      className="mt-0.5"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium truncate">{server.name}</div>
+                      <div className="text-[10px] text-muted-foreground truncate">
+                        {server.url ?? server.command ?? "—"}
+                      </div>
+                    </div>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <Button
+            onClick={handleRun}
+            disabled={createSession.isPending || !task.trim() || !effectiveModel}
+            className="w-full"
+          >
+            {createSession.isPending ? "Starting…" : "Run Agent"}
+          </Button>
+        </div>
+      </div>
+
+      {/* ── Right: Recent sessions ── */}
+      <div className="w-80 shrink-0 overflow-y-auto p-4">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-xs font-semibold">Recent Sessions</h2>
+          <button
+            onClick={() => queryClient.invalidateQueries(trpc.sessions.list.queryOptions())}
+            className="text-[10px] text-muted-foreground hover:text-foreground"
+          >
+            Refresh
+          </button>
+        </div>
+
+        {sessions.length === 0 ? (
+          <p className="text-xs text-muted-foreground">No sessions yet.</p>
+        ) : (
+          <div className="space-y-2">
+            {sessions.map((s) => {
+              const status = s.status as keyof typeof statusColors;
+              return (
+                <Card key={s.id} size="sm" className="hover:bg-muted/20 transition-colors">
+                  <CardContent className="py-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <a href={`/agent/${s.id}`} className="flex-1 min-w-0 hover:text-primary">
+                        <p className="text-xs font-medium line-clamp-2">{s.task}</p>
+                        <p className="text-[10px] text-muted-foreground font-mono mt-0.5">
+                          {s.model}
+                        </p>
+                        <p className="text-[10px] text-muted-foreground mt-0.5">
+                          {new Date(s.createdAt).toLocaleString()}
+                        </p>
+                      </a>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Badge variant={statusColors[status] ?? "secondary"}>
+                          {statusLabels[status] ?? status}
+                        </Badge>
+                        <button
+                          onClick={() => {
+                            deleteSession.mutate({ id: s.id });
+                            queryClient.invalidateQueries(trpc.sessions.list.queryOptions());
+                          }}
+                          className="text-muted-foreground hover:text-destructive text-[10px] px-1"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

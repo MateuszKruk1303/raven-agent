@@ -2,10 +2,25 @@ import { trpcServer } from "@hono/trpc-server";
 import { createContext } from "@raven-agent/api/context";
 import { appRouter } from "@raven-agent/api/routers/index";
 import { auth } from "@raven-agent/auth";
+import { db } from "@raven-agent/db";
+import { agentLogs, agentSessions } from "@raven-agent/db/schema";
 import { env } from "@raven-agent/env/server";
+import { eq } from "drizzle-orm";
+
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
+import { streamSSE } from "hono/streaming";
+import { runAgent } from "./agent/runner.js";
+import { getOrCreateEmitter } from "./agent/emitter.js";
+import {
+  spawnMcp,
+  killMcp,
+  getLiveStatuses,
+  killAll,
+  isMcpRunning,
+  getLastOutput,
+} from "./mcpManager.js";
 
 const app = new Hono();
 
@@ -32,8 +47,173 @@ app.use(
   }),
 );
 
+// ── Agent execution endpoint ─────────────────────────────────────────────────
+
+app.post("/agent/execute", async (c) => {
+  const body = await c.req.json<{ sessionId: string }>();
+  const { sessionId } = body;
+
+  if (!sessionId) {
+    return c.json({ error: "sessionId required" }, 400);
+  }
+
+  const [session] = await db
+    .select({ id: agentSessions.id, status: agentSessions.status })
+    .from(agentSessions)
+    .where(eq(agentSessions.id, sessionId));
+
+  if (!session) {
+    return c.json({ error: "Session not found" }, 404);
+  }
+
+  if (session.status === "running") {
+    return c.json({ error: "Session already running" }, 409);
+  }
+
+  // Run agent in background (non-blocking)
+  runAgent(sessionId, env.OPENROUTER_API_KEY).catch(console.error);
+
+  return c.json({ ok: true, sessionId });
+});
+
+// ── SSE log stream endpoint ──────────────────────────────────────────────────
+
+app.get("/agent/stream/:sessionId", async (c) => {
+  const sessionId = c.req.param("sessionId");
+
+  return streamSSE(c, async (stream) => {
+    // Send existing logs first
+    const existingLogs = await db
+      .select()
+      .from(agentLogs)
+      .where(eq(agentLogs.sessionId, sessionId))
+      .orderBy(agentLogs.timestamp);
+
+    for (const log of existingLogs) {
+      await stream.writeSSE({
+        data: JSON.stringify({
+          ...log,
+          timestamp: log.timestamp.toISOString(),
+        }),
+      });
+    }
+
+    // Check if session is already done
+    const [session] = await db
+      .select({ status: agentSessions.status })
+      .from(agentSessions)
+      .where(eq(agentSessions.id, sessionId));
+
+    if (!session || session.status === "completed" || session.status === "error") {
+      await stream.writeSSE({ data: JSON.stringify({ type: "done" }) });
+      return;
+    }
+
+    // Subscribe to live events
+    const emitter = getOrCreateEmitter(sessionId);
+
+    await new Promise<void>((resolve) => {
+      const onLog = async (data: unknown) => {
+        try {
+          await stream.writeSSE({ data: JSON.stringify(data) });
+        } catch {
+          resolve();
+        }
+      };
+
+      const onDone = async () => {
+        try {
+          await stream.writeSSE({ data: JSON.stringify({ type: "done" }) });
+        } catch {
+          // ignore
+        }
+        emitter.off("log", onLog);
+        emitter.off("done", onDone);
+        resolve();
+      };
+
+      emitter.on("log", onLog);
+      emitter.on("done", onDone);
+
+      // Cleanup if client disconnects
+      stream.onAbort(() => {
+        emitter.off("log", onLog);
+        emitter.off("done", onDone);
+        resolve();
+      });
+    });
+  });
+});
+
+// ── Local MCP process management ─────────────────────────────────────────────
+
+app.post("/mcp/spawn", async (c) => {
+  let body: { serverId: string; appName: string; port: number; envVars?: Record<string, string> };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  const { serverId, appName, port, envVars } = body;
+  if (!serverId || !appName || !port) return c.json({ error: "serverId, appName and port required" }, 400);
+
+  try {
+    spawnMcp({ serverId, appName, port, env: envVars });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[mcp/spawn] ${message}`);
+    return c.json({ error: message }, 409);
+  }
+
+  // Wait for the process to bind its port, then verify it's still alive
+  await new Promise((r) => setTimeout(r, 1500));
+
+  if (!isMcpRunning(serverId)) {
+    const output = getLastOutput(serverId);
+    const detail = output.length > 0 ? `\n${output.join('\n')}` : '';
+    return c.json(
+      { error: `MCP process exited immediately after launch.${detail}` },
+      500,
+    );
+  }
+
+  return c.json({ ok: true });
+});
+
+app.post("/mcp/stop", async (c) => {
+  const body = await c.req.json<{ serverId: string }>();
+  const { serverId } = body;
+  if (!serverId) return c.json({ error: "serverId required" }, 400);
+  killMcp(serverId);
+  return c.json({ ok: true });
+});
+
+app.post("/mcp/live-status", async (c) => {
+  const body = await c.req.json<{ serverIds: string[] }>();
+  const { serverIds = [] } = body;
+  return c.json(getLiveStatuses(serverIds));
+});
+
+// ── Builtin tools list (for frontend seeding) ────────────────────────────────
+
+app.get("/agent/builtin-tools", async (c) => {
+  const { getAllBuiltinTools } = await import("./agent/tools/index.js");
+  return c.json(getAllBuiltinTools().map(({ id, displayName, description, category, definition }) => ({
+    id,
+    name: definition.function.name,
+    displayName,
+    description,
+    category,
+  })));
+});
+
 app.get("/", (c) => {
   return c.text("OK");
 });
+
+process.on("exit", killAll);
+process.on("SIGINT", () => { killAll(); process.exit(0); });
+process.on("SIGTERM", () => { killAll(); process.exit(0); });
 
 export default app;
