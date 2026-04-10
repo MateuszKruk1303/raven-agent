@@ -1,0 +1,27 @@
+{
+  "name": "@raven-agent/api",
+  "type": "module",
+  "exports": {
+    ".": {
+      "default": "./src/index.ts"
+    },
+    "./*": {
+      "default": "./src/*.ts"
+    }
+  },
+  "scripts": {},
+  "dependencies": {
+    "@raven-agent/auth": "workspace:*",
+    "@raven-agent/db": "workspace:*",
+    "@raven-agent/env": "workspace:*",
+    "@trpc/client": "catalog:",
+    "@trpc/server": "catalog:",
+    "dotenv": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@raven-agent/config": "workspace:*",
+    "hono": "catalog:",
+    "typescript": "^5"
+  }
+}

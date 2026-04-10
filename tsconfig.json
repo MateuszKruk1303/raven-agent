@@ -1,0 +1,3 @@
+{
+  "extends": "@raven-agent/config/tsconfig.base.json"
+}

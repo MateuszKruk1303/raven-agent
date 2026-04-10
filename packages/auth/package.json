@@ -1,0 +1,24 @@
+{
+  "name": "@raven-agent/auth",
+  "type": "module",
+  "exports": {
+    ".": {
+      "default": "./src/index.ts"
+    },
+    "./*": {
+      "default": "./src/*.ts"
+    }
+  },
+  "scripts": {},
+  "dependencies": {
+    "@raven-agent/db": "workspace:*",
+    "@raven-agent/env": "workspace:*",
+    "better-auth": "catalog:",
+    "dotenv": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@raven-agent/config": "workspace:*",
+    "typescript": "^5"
+  }
+}
