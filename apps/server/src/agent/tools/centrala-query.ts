@@ -1,7 +1,7 @@
+import { env } from "@raven-agent/env/server";
 import type { BuiltinTool } from "./types";
 
 const CENTRALA_URL = "https://hub.ag3nts.org/verify";
-const APIKEY = "59e98b9d-d0ad-48c2-8f55-51feb2526833";
 
 const centralaQueryTool: BuiltinTool = {
   id: "centrala_query",
@@ -49,7 +49,7 @@ const centralaQueryTool: BuiltinTool = {
       return `Error: answer_json is not valid JSON: ${answerJson}`;
     }
 
-    const payload = { apikey: APIKEY, task, answer };
+    const payload = { apikey: env.CENTRALA_API_KEY, task, answer };
 
     let res: Response;
     try {

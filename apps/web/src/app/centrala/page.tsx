@@ -8,8 +8,6 @@ import { env } from "@raven-agent/env/web";
 import { useEffect, useState } from "react";
 import { cn } from "@raven-agent/ui/lib/utils";
 
-const APIKEY = "59e98b9d-d0ad-48c2-8f55-51feb2526833";
-
 type Result = { ok: boolean; text: string } | null;
 
 export default function CentralaPage() {
@@ -34,7 +32,7 @@ export default function CentralaPage() {
 
   const previewPayload =
     task.trim() && parsedAnswer !== null && parsedAnswer !== undefined
-      ? JSON.stringify({ apikey: APIKEY, task: task.trim(), answer: parsedAnswer }, null, 2)
+      ? JSON.stringify({ task: task.trim(), answer: parsedAnswer }, null, 2)
       : null;
 
   const canSubmit = task.trim() && parsedAnswer !== null && parsedAnswer !== undefined && !pending;
@@ -49,7 +47,7 @@ export default function CentralaPage() {
       const res = await fetch(`${env.NEXT_PUBLIC_SERVER_URL}/centrala/verify`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ apikey: APIKEY, task: task.trim(), answer: parsedAnswer }),
+        body: JSON.stringify({ task: task.trim(), answer: parsedAnswer }),
       });
       const text = await res.text();
       let display: string;
@@ -85,14 +83,6 @@ export default function CentralaPage() {
       </div>
 
       <div className="space-y-4">
-        {/* API Key */}
-        <div className="space-y-1">
-          <Label className="text-xs font-medium">API Key</Label>
-          <div className="font-mono text-[11px] text-muted-foreground border border-border bg-muted/30 px-3 py-2 break-all">
-            {APIKEY}
-          </div>
-        </div>
-
         {/* Task */}
         <div className="space-y-1">
           <Label className="text-xs font-medium">Task</Label>

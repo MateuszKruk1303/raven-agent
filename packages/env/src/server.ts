@@ -9,7 +9,10 @@ export const env = createEnv({
     BETTER_AUTH_URL: z.url(),
     CORS_ORIGIN: z.url(),
     OPENROUTER_API_KEY: z.string().min(1),
+    CENTRALA_API_KEY: z.string().min(1),
     NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
+    // Filesystem tools sandbox root — required when using fs_read/fs_search/fs_write/fs_manage
+    FS_ROOT: z.string().optional(),
   },
   runtimeEnv: process.env,
   emptyStringAsUndefined: true,

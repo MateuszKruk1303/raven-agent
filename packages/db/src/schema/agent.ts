@@ -57,8 +57,10 @@ export const agentSessions = pgTable(
     status: text("status").notNull().default("pending"),
     result: text("result"),
     model: text("model").notNull().default("anthropic/claude-sonnet-4-6"),
+    maxIterations: integer("max_iterations").notNull().default(30),
     enabledToolIds: text("enabled_tool_ids").notNull().default("[]"),
     enabledMcpServerIds: text("enabled_mcp_server_ids").notNull().default("[]"),
+    messagesJson: jsonb("messages_json").$type<unknown[]>(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()

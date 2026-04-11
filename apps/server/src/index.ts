@@ -13,6 +13,7 @@ import { logger } from "hono/logger";
 import { streamSSE } from "hono/streaming";
 import { runAgent } from "./agent/runner.js";
 import { getOrCreateEmitter } from "./agent/emitter.js";
+import { getContext } from "./agent/context-store.js";
 import {
   spawnMcp,
   killMcp,
@@ -104,7 +105,7 @@ app.get("/agent/stream/:sessionId", async (c) => {
       .from(agentSessions)
       .where(eq(agentSessions.id, sessionId));
 
-    if (!session || session.status === "completed" || session.status === "error") {
+    if (!session || ["completed", "error", "stopped"].includes(session.status)) {
       await stream.writeSSE({ data: JSON.stringify({ type: "done" }) });
       return;
     }
@@ -143,6 +144,112 @@ app.get("/agent/stream/:sessionId", async (c) => {
       });
     });
   });
+});
+
+// ── Agent user-action endpoint ───────────────────────────────────────────────
+
+app.post("/agent/action/:sessionId", async (c) => {
+  const sessionId = c.req.param("sessionId");
+  const body = await c.req.json<{ action: string }>();
+  const { action } = body;
+
+  if (!action || !["stop", "retry"].includes(action)) {
+    return c.json({ error: "action must be 'stop' or 'retry'" }, 400);
+  }
+
+  const [session] = await db
+    .select({ status: agentSessions.status })
+    .from(agentSessions)
+    .where(eq(agentSessions.id, sessionId));
+
+  if (!session) return c.json({ error: "Session not found" }, 404);
+  if (session.status !== "running") return c.json({ error: "Session not running" }, 409);
+
+  const emitter = getOrCreateEmitter(sessionId);
+  emitter.emit("user_action", action);
+
+  return c.json({ ok: true });
+});
+
+// ── Buddy user-input endpoint ────────────────────────────────────────────────
+
+app.post("/agent/buddy/:sessionId", async (c) => {
+  const sessionId = c.req.param("sessionId");
+  const body = await c.req.json<{ response: string }>();
+  const { response } = body;
+
+  if (typeof response !== "string" || !response.trim()) {
+    return c.json({ error: "response must be a non-empty string" }, 400);
+  }
+
+  const [session] = await db
+    .select({ status: agentSessions.status })
+    .from(agentSessions)
+    .where(eq(agentSessions.id, sessionId));
+
+  if (!session) return c.json({ error: "Session not found" }, 404);
+  if (session.status !== "running") return c.json({ error: "Session not running" }, 409);
+
+  const emitter = getOrCreateEmitter(sessionId);
+  emitter.emit("buddy_response", response.trim());
+
+  return c.json({ ok: true });
+});
+
+// ── Agent continue endpoint (user sends follow-up message) ───────────────────
+
+app.post("/agent/continue/:sessionId", async (c) => {
+  const sessionId = c.req.param("sessionId");
+  const body = await c.req.json<{ userMessage: string }>();
+  const { userMessage } = body;
+
+  if (typeof userMessage !== "string" || !userMessage.trim()) {
+    return c.json({ error: "userMessage must be a non-empty string" }, 400);
+  }
+
+  const [session] = await db
+    .select()
+    .from(agentSessions)
+    .where(eq(agentSessions.id, sessionId));
+
+  if (!session) return c.json({ error: "Session not found" }, 404);
+  if (session.status === "running") return c.json({ error: "Session is already running" }, 409);
+
+  const storedMessages = Array.isArray(session.messagesJson) && session.messagesJson.length > 0
+    ? session.messagesJson
+    : null;
+
+  if (!storedMessages) {
+    return c.json({ error: "No conversation history found for this session" }, 422);
+  }
+
+  // Append new user message and reset session state
+  const updatedMessages = [
+    ...storedMessages,
+    { role: "user", content: userMessage.trim() },
+  ];
+
+  await db
+    .update(agentSessions)
+    .set({ status: "running", result: null, messagesJson: updatedMessages })
+    .where(eq(agentSessions.id, sessionId));
+
+  // Persist the user message as a log entry so it appears in the stream
+  const emitter = getOrCreateEmitter(sessionId);
+  const logEntry = {
+    id: crypto.randomUUID(),
+    sessionId,
+    type: "user_message",
+    payload: { content: userMessage.trim() },
+    timestamp: new Date(),
+  };
+  await db.insert(agentLogs).values(logEntry).catch(() => {});
+  emitter.emit("log", { ...logEntry, timestamp: logEntry.timestamp.toISOString() });
+
+  // Run agent in background (non-blocking)
+  runAgent(sessionId, env.OPENROUTER_API_KEY).catch(console.error);
+
+  return c.json({ ok: true, logEntry: { ...logEntry, timestamp: logEntry.timestamp.toISOString() } });
 });
 
 // ── Agent stop endpoint ──────────────────────────────────────────────────────
@@ -222,6 +329,15 @@ app.post("/mcp/live-status", async (c) => {
   return c.json(getLiveStatuses(serverIds));
 });
 
+// ── Context snapshot endpoint ────────────────────────────────────────────────
+
+app.get("/agent/context/:sessionId", (c) => {
+  const sessionId = c.req.param("sessionId");
+  const ctx = getContext(sessionId);
+  if (!ctx) return c.json({ found: false, messages: [], messageCount: 0, iteration: 0 });
+  return c.json({ found: true, ...ctx });
+});
+
 // ── Builtin tools list (for frontend seeding) ────────────────────────────────
 
 app.get("/agent/builtin-tools", async (c) => {
@@ -238,11 +354,12 @@ app.get("/agent/builtin-tools", async (c) => {
 // ── Centrala proxy ───────────────────────────────────────────────────────────
 
 app.post("/centrala/verify", async (c) => {
-  const body = await c.req.json();
+  const { task, answer } = await c.req.json<{ task: string; answer: unknown }>();
+  const payload = { apikey: env.CENTRALA_API_KEY, task, answer };
   const res = await fetch("https://hub.ag3nts.org/verify", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify(payload),
   });
   const data = await res.json();
   return c.json(data, res.status as 200);

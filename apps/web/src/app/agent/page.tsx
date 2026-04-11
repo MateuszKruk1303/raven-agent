@@ -16,7 +16,7 @@ import { useEffect } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { trpc } from "@/utils/trpc";
-import { DEFAULT_MODEL, OPENROUTER_MODELS, PROVIDERS } from "@/lib/models";
+import { DEFAULT_MODEL, OPENROUTER_MODELS, PROVIDERS, formatPrice } from "@/lib/models";
 
 const STORAGE_KEY = "agent_form";
 
@@ -44,6 +44,7 @@ type FormValues = {
   model: string;
   customModel: string;
   useCustomModel: boolean;
+  maxIterations: number;
   selectedTools: string[];
   selectedMcp: string[];
 };
@@ -66,6 +67,7 @@ const DEFAULTS: FormValues = {
   model: DEFAULT_MODEL,
   customModel: "",
   useCustomModel: false,
+  maxIterations: 30,
   selectedTools: [],
   selectedMcp: [],
 };
@@ -74,9 +76,18 @@ export default function AgentPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
 
-  const { register, control, setValue, getValues, handleSubmit } = useForm<FormValues>({
-    defaultValues: { ...DEFAULTS, ...loadFromStorage() },
+  const { register, control, setValue, getValues, handleSubmit, reset } = useForm<FormValues>({
+    defaultValues: DEFAULTS,
   });
+
+  // Restore persisted form values after hydration (must not run on server to avoid mismatch)
+  useEffect(() => {
+    const stored = loadFromStorage();
+    if (Object.keys(stored).length > 0) {
+      reset({ ...DEFAULTS, ...stored }, { keepDefaultValues: false });
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const values = useWatch({ control });
 
@@ -95,6 +106,7 @@ export default function AgentPage() {
   const selectedTools = values.selectedTools ?? [];
   const selectedMcp = values.selectedMcp ?? [];
   const task = values.task ?? "";
+  const maxIterations = values.maxIterations ?? 30;
 
   const { data: prompts = [] } = useQuery(trpc.systemPrompts.list.queryOptions());
   const { data: tools = [] } = useQuery(trpc.tools.list.queryOptions());
@@ -135,6 +147,7 @@ export default function AgentPage() {
         systemPromptContent: effectivePrompt,
         task: task.trim(),
         model: effectiveModel,
+        maxIterations: Math.max(1, Math.min(500, maxIterations)),
         enabledToolIds: selectedTools,
         enabledMcpServerIds: selectedMcp,
       });
@@ -178,6 +191,7 @@ export default function AgentPage() {
     setValue("systemPromptMode", "custom");
     setValue("customPrompt", s.systemPromptContent);
     setValue("task", s.task);
+    setValue("maxIterations", s.maxIterations ?? 30);
     setValue("selectedTools", toolIds);
     setValue("selectedMcp", mcpIds);
 
@@ -264,12 +278,12 @@ export default function AgentPage() {
                                 : "border-border hover:bg-muted/40 text-foreground"
                             }`}
                           >
-                            <span className="font-medium">{m.name}</span>
-                            {m.description && (
-                              <span className="ml-1.5 text-[10px] opacity-60">
-                                {m.description}
-                              </span>
-                            )}
+                            <span className="font-medium block">{m.name}</span>
+                            <span className="text-[10px] opacity-55 font-mono">
+                              {m.contextK >= 1000 ? `${m.contextK / 1000}M` : `${m.contextK}K`}
+                              {" · "}
+                              {formatPrice(m.inputPerM)}/{formatPrice(m.outputPerM)}
+                            </span>
                           </button>
                         ))}
                       </div>
@@ -350,6 +364,26 @@ export default function AgentPage() {
               placeholder="Describe what you want the agent to do…"
               className="min-h-[80px]"
             />
+          </div>
+
+          {/* Max iterations */}
+          <div className="space-y-2">
+            <Label className="text-xs font-medium">
+              Max iterations{" "}
+              <span className="font-normal text-muted-foreground">
+                (per run, resets on continuation)
+              </span>
+            </Label>
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                min={1}
+                max={500}
+                {...register("maxIterations", { valueAsNumber: true })}
+                className="w-28 font-mono text-xs"
+              />
+              <span className="text-[10px] text-muted-foreground">1 – 500</span>
+            </div>
           </div>
 
           {/* Tools */}
