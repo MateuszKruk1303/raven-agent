@@ -12,6 +12,7 @@ export const OPENROUTER_MODELS: ModelOption[] = [
   { id: "openai/gpt-4o-mini",                      name: "GPT-4o mini",              provider: "OpenAI",   contextK: 128,   inputPerM: 0.15,   outputPerM: 0.60  },
   { id: "openai/gpt-5-mini",                        name: "GPT-5 mini",               provider: "OpenAI",   contextK: 400,   inputPerM: 0.25,   outputPerM: 2.00  },
   { id: "openai/gpt-5.4-mini",                      name: "GPT-5.4 mini",             provider: "OpenAI",   contextK: 400,   inputPerM: 0.75,   outputPerM: 4.50  },
+  { id: "openai/gpt-5.4",                           name: "GPT-5.4",                  provider: "OpenAI",   contextK: 1050,  inputPerM: 2.50,   outputPerM: 15.00 },
   { id: "openai/gpt-oss-120b",                      name: "GPT OSS 120B",             provider: "OpenAI",   contextK: 131,   inputPerM: 0.039,  outputPerM: 0.19  },
   // Google
   { id: "google/gemini-2.5-flash-lite",             name: "Gemini 2.5 Flash Lite",    provider: "Google",   contextK: 1050,  inputPerM: 0.10,   outputPerM: 0.40  },

@@ -3,6 +3,7 @@ export type { BuiltinTool } from "./types";
 import buddyTool from "./buddy";
 import calculatorTool from "./calculator";
 import centralaQueryTool from "./centrala-query";
+import electricityBoardTool from "./electricity-board";
 import firecrawlScraperTool from "./firecrawl-scraper";
 import fsManageTool from "./fs-manage";
 import fsReadTool from "./fs-read";
@@ -23,6 +24,7 @@ const BUILTIN_TOOLS: Record<string, import("./types").BuiltinTool> = {
   calculator: calculatorTool,
   firecrawl_scraper: firecrawlScraperTool,
   image_analyze: imageAnalyzeTool,
+  electricity_board: electricityBoardTool,
   centrala_query: centralaQueryTool,
   railway_api: railwayApiTool,
   wait: waitTool,

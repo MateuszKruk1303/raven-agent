@@ -6,7 +6,8 @@ const CENTRALA_URL = "https://hub.ag3nts.org/verify";
 const centralaQueryTool: BuiltinTool = {
   id: "centrala_query",
   displayName: "Centrala Query",
-  description: "Send an answer to the Centrala grading API (hub.ag3nts.org/verify) and get back the result or error",
+  description:
+    "Send an answer to the Centrala grading API (hub.ag3nts.org/verify) and get back the result or error",
   category: "network",
   definition: {
     type: "function",
@@ -23,7 +24,7 @@ const centralaQueryTool: BuiltinTool = {
             type: "string",
             description: 'Task identifier, e.g. "photos", "proxy", "mp3"',
           },
-          answer_json: {
+          answer: {
             type: "string",
             description:
               "The answer value serialized as JSON. Examples: " +
@@ -34,7 +35,7 @@ const centralaQueryTool: BuiltinTool = {
               "Must be valid JSON.",
           },
         },
-        required: ["task", "answer_json"],
+        required: ["task", "answer"],
       },
     },
   },
@@ -46,7 +47,7 @@ const centralaQueryTool: BuiltinTool = {
     try {
       answer = JSON.parse(answerJson);
     } catch {
-      return `Error: answer_json is not valid JSON: ${answerJson}`;
+      return `Error: answer is not valid JSON: ${answerJson}`;
     }
 
     const payload = { apikey: env.CENTRALA_API_KEY, task, answer };
@@ -88,7 +89,8 @@ const centralaQueryTool: BuiltinTool = {
     }
 
     // Fallback: raw text
-    const preview = text.length > 2000 ? text.slice(0, 2000) + "\n…[truncated]" : text;
+    const preview =
+      text.length > 2000 ? text.slice(0, 2000) + "\n…[truncated]" : text;
     return `HTTP ${res.status}\n\n${preview}`;
   },
 };
