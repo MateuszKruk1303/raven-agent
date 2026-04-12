@@ -51,4 +51,5 @@ tmp
 temp
 /static
 .claude
-scraping/ 
+scraping/
+/sandbox/

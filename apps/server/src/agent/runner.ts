@@ -145,6 +145,34 @@ async function executeToolWithRetry(
   return "Error: unexpected retry exhaustion";
 }
 
+/**
+ * Sanitize messages before storing in PostgreSQL JSONB.
+ * Strips null bytes and truncates oversized string fields that could cause
+ * "invalid byte sequence" or "value too long" errors.
+ */
+function sanitizeMessagesForStorage(
+  messages: OpenAI.ChatCompletionMessageParam[],
+): OpenAI.ChatCompletionMessageParam[] {
+  const MAX_CONTENT_LENGTH = 50_000;
+
+  const sanitizeString = (s: string): string => {
+    // Remove null bytes and other control chars that break JSONB
+    // eslint-disable-next-line no-control-regex
+    const cleaned = s.replace(/\u0000/g, "").replace(/[\x01-\x08\x0b\x0c\x0e-\x1f]/g, "");
+    if (cleaned.length > MAX_CONTENT_LENGTH) {
+      return cleaned.slice(0, MAX_CONTENT_LENGTH) + "…[truncated for storage]";
+    }
+    return cleaned;
+  };
+
+  return messages.map((msg) => {
+    if (typeof (msg as { content?: unknown }).content === "string") {
+      return { ...msg, content: sanitizeString((msg as { content: string }).content) };
+    }
+    return msg;
+  });
+}
+
 export async function runAgent(sessionId: string, openrouterApiKey: string) {
   const emitter = getOrCreateEmitter(sessionId);
 
@@ -443,10 +471,21 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
     }
 
     if (!aborted) {
-      await db
-        .update(agentSessions)
-        .set({ status: "completed", result: finalResponse, messagesJson: messages })
-        .where(eq(agentSessions.id, sessionId));
+      const sanitizedMessages = sanitizeMessagesForStorage(messages);
+      try {
+        await db
+          .update(agentSessions)
+          .set({ status: "completed", result: finalResponse, messagesJson: sanitizedMessages })
+          .where(eq(agentSessions.id, sessionId));
+      } catch (dbErr) {
+        const dbErrMsg = dbErr instanceof Error ? dbErr.message : String(dbErr);
+        await log("error", { context: "db_save_messages", message: `Failed to save messages to DB: ${dbErrMsg}` });
+        // Retry without messages
+        await db
+          .update(agentSessions)
+          .set({ status: "completed", result: finalResponse })
+          .where(eq(agentSessions.id, sessionId));
+      }
       await log("response", { message: finalResponse });
     }
   } catch (err) {
@@ -464,7 +503,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
     if (aborted) {
       await db
         .update(agentSessions)
-        .set({ status: "stopped", messagesJson: messages })
+        .set({ status: "stopped", messagesJson: sanitizeMessagesForStorage(messages) })
         .where(eq(agentSessions.id, sessionId))
         .catch(() => {});
       await log("info", { message: "Agent stopped by user" }).catch(() => {});

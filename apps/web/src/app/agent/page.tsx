@@ -12,13 +12,16 @@ import { Textarea } from "@raven-agent/ui/components/textarea";
 import { env } from "@raven-agent/env/web";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { trpc } from "@/utils/trpc";
 import { DEFAULT_MODEL, OPENROUTER_MODELS, PROVIDERS, formatPrice } from "@/lib/models";
 
-const STORAGE_KEY = "agent_form";
+// Within-tab navigation: full form state (task, tools, etc.)
+const SESSION_KEY = "agent_form";
+// Cross-session persistence: only model + system prompt preferences
+const PREFS_KEY = "agent_prefs";
 
 const statusColors = {
   pending: "secondary",
@@ -49,9 +52,20 @@ type FormValues = {
   selectedMcp: string[];
 };
 
-function loadFromStorage(): Partial<FormValues> {
+type Prefs = Pick<FormValues, "model" | "customModel" | "useCustomModel" | "customPrompt" | "systemPromptMode" | "selectedPromptId">;
+
+function loadSession(): Partial<FormValues> {
   try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
+    const raw = sessionStorage.getItem(SESSION_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function loadPrefs(): Partial<Prefs> {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
     return raw ? JSON.parse(raw) : {};
   } catch {
     return {};
@@ -80,22 +94,47 @@ export default function AgentPage() {
     defaultValues: DEFAULTS,
   });
 
-  // Restore persisted form values after hydration (must not run on server to avoid mismatch)
+  // isRestored prevents save effects from writing DEFAULTS to storage before restore completes
+  const [isRestored, setIsRestored] = useState(false);
+
+  // On hydration: load persistent prefs (localStorage) merged with session state (sessionStorage).
+  // prefs has lower priority than session — session wins for within-tab navigations.
   useEffect(() => {
-    const stored = loadFromStorage();
-    if (Object.keys(stored).length > 0) {
-      reset({ ...DEFAULTS, ...stored }, { keepDefaultValues: false });
+    const prefs = loadPrefs();
+    const session = loadSession();
+    if (Object.keys(prefs).length > 0 || Object.keys(session).length > 0) {
+      reset({ ...DEFAULTS, ...prefs, ...session }, { keepDefaultValues: false });
     }
+    setIsRestored(true);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const values = useWatch({ control });
 
+  // Save full form state to sessionStorage for within-tab navigation (task, tools, etc.)
   useEffect(() => {
+    if (!isRestored) return;
     try {
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(values));
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(values));
     } catch {}
-  }, [values]);
+  }, [isRestored, values]);
+
+  // Save model + system prompt to localStorage for cross-session persistence
+  useEffect(() => {
+    if (!isRestored) return;
+    try {
+      const prefs: Prefs = {
+        model: values.model ?? DEFAULTS.model,
+        customModel: values.customModel ?? DEFAULTS.customModel,
+        useCustomModel: values.useCustomModel ?? DEFAULTS.useCustomModel,
+        customPrompt: values.customPrompt ?? DEFAULTS.customPrompt,
+        systemPromptMode: values.systemPromptMode ?? DEFAULTS.systemPromptMode,
+        selectedPromptId: values.selectedPromptId ?? DEFAULTS.selectedPromptId,
+      };
+      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    } catch {}
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRestored, values.model, values.customModel, values.useCustomModel, values.customPrompt, values.systemPromptMode, values.selectedPromptId]);
 
   const systemPromptMode = values.systemPromptMode ?? "custom";
   const selectedPromptId = values.selectedPromptId ?? "";
