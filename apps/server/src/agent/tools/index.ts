@@ -5,12 +5,14 @@ import calculatorTool from "./calculator";
 import centralaQueryTool from "./centrala-query";
 import electricityBoardTool from "./electricity-board";
 import firecrawlScraperTool from "./firecrawl-scraper";
+import fsGrepTool from "./fs-grep";
 import fsManageTool from "./fs-manage";
 import fsReadTool from "./fs-read";
 import fsSearchTool from "./fs-search";
 import fsWriteTool from "./fs-write";
 import httpRequestTool from "./http-request";
 import imageAnalyzeTool from "./image-analyze";
+import logAnalyzeTool from "./log-analyze";
 import pwdTool from "./pwd";
 import railwayApiTool from "./railway-api";
 import waitTool from "./wait";
@@ -32,8 +34,10 @@ const BUILTIN_TOOLS: Record<string, import("./types").BuiltinTool> = {
   pwd: pwdTool,
   fs_read: fsReadTool,
   fs_search: fsSearchTool,
+  fs_grep: fsGrepTool,
   fs_write: fsWriteTool,
   fs_manage: fsManageTool,
+  log_analyze: logAnalyzeTool,
 };
 
 export function getBuiltinTool(id: string) {

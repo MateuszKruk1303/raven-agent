@@ -11,7 +11,6 @@ const links = [
   { to: "/prompts", label: "Prompts" },
   { to: "/tools", label: "Tools" },
   { to: "/mcp", label: "MCP" },
-  { to: "/centrala", label: "Centrala" },
 ] as const;
 
 export default function Header() {

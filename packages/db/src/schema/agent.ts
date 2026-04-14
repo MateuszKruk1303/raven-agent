@@ -61,6 +61,8 @@ export const agentSessions = pgTable(
     enabledToolIds: text("enabled_tool_ids").notNull().default("[]"),
     enabledMcpServerIds: text("enabled_mcp_server_ids").notNull().default("[]"),
     messagesJson: jsonb("messages_json").$type<unknown[]>(),
+    /** Compressed observations block from the Observational Memory system */
+    observationsText: text("observations_text"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()

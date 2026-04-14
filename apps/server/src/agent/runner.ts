@@ -7,9 +7,11 @@ import type { EventEmitter } from "events";
 import OpenAI from "openai";
 import { getOrCreateEmitter, removeEmitter } from "./emitter.js";
 import { UserStopError } from "./errors.js";
+import { createMemoryManager, type MemoryManager } from "./memory/manager.js";
 import { getBuiltinTool } from "./tools/index.js";
 import type { ToolContext } from "./tools/types.js";
 import { removeContext, updateContext } from "./context-store.js";
+import { createSessionLogger, type SessionLogger } from "./session-logger.js";
 
 // ── Model pricing (USD per million tokens) ───────────────────────────────────
 const MODEL_PRICES: Record<string, { inputPerM: number; outputPerM: number }> = {
@@ -176,6 +178,10 @@ function sanitizeMessagesForStorage(
 export async function runAgent(sessionId: string, openrouterApiKey: string) {
   const emitter = getOrCreateEmitter(sessionId);
 
+  // File logger is created after we fetch the session (to include task/model in header).
+  // We use a placeholder that gets replaced once we have session data.
+  let fileLogger: SessionLogger | null = null;
+
   const log = async (type: string, payload: Record<string, unknown>) => {
     const entry = {
       id: crypto.randomUUID(),
@@ -190,6 +196,8 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       // non-fatal
     }
     emitter.emit("log", { ...entry, timestamp: entry.timestamp.toISOString() });
+    // Stream to per-session log file (non-blocking)
+    fileLogger?.write(type, payload);
   };
 
   const [session] = await db
@@ -201,6 +209,10 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
     emitter.emit("done", {});
     return;
   }
+
+  // Open the per-session log file (one file per session, streaming append)
+  const model = session.model ?? "google/gemini-2.5-flash";
+  fileLogger = createSessionLogger(sessionId, { task: session.task, model, createdAt: session.createdAt });
 
   await db
     .update(agentSessions)
@@ -215,7 +227,6 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
   };
   emitter.once("stop", onStop);
 
-  const model = session.model ?? "google/gemini-2.5-flash";
   const maxIterations = session.maxIterations ?? DEFAULT_MAX_ITERATIONS;
   const prices = MODEL_PRICES[model] ?? null;
   let totalInputTokens = 0;
@@ -231,8 +242,8 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
   });
 
   const mcpClients: Client[] = [];
-  // Hoisted so the finally block can save the latest messages even on abort/error
-  let messages: OpenAI.ChatCompletionMessageParam[] = [];
+  // Hoisted so the finally block can save the latest state even on abort/error
+  let memory: MemoryManager | null = null;
 
   try {
     const tools: OpenAI.ChatCompletionTool[] = [];
@@ -318,15 +329,30 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       tools: tools.map((t) => t.function.name),
     });
 
-    // Use persisted messages for continuation, or build fresh from session data
-    const storedMessages = Array.isArray(session.messagesJson) && session.messagesJson.length > 0
-      ? session.messagesJson as OpenAI.ChatCompletionMessageParam[]
-      : null;
+    // Build memory manager from persisted state (or fresh for new sessions)
+    const storedMessages =
+      Array.isArray(session.messagesJson) && session.messagesJson.length > 0
+        ? (session.messagesJson as OpenAI.ChatCompletionMessageParam[])
+        : null;
 
-    messages = storedMessages ?? [
-      { role: "system", content: session.systemPromptContent },
-      { role: "user", content: session.task },
-    ];
+    memory = createMemoryManager(
+      session.systemPromptContent,
+      storedMessages,
+      session.observationsText ?? "",
+      session.task,
+    );
+
+    // Log the full system prompt so the file reflects exactly what the LLM sees
+    await log("system_prompt", { content: session.systemPromptContent });
+
+    // Log stored observations if the session is being resumed with existing memory
+    if (session.observationsText) {
+      await log("observations_updated", {
+        tokens: session.observationsText.length,
+        content: session.observationsText,
+        source: "restored_from_db",
+      });
+    }
 
     let finalResponse = "";
 
@@ -334,8 +360,21 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       if (aborted) break;
       await log("iteration", { i: iteration, max: maxIterations });
 
-      // Snapshot the messages being sent to the LLM (truncate long content for storage)
-      const snapshotMessages = messages.map((msg) => {
+      // Check memory thresholds — compress raw messages if they're too large
+      const wasCompressed = await memory.maybeCompress(client, log);
+      if (wasCompressed) {
+        const { observations } = memory.getState();
+        await log("observations_updated", {
+          tokens: observations.length,
+          content: observations,
+          source: "compression",
+        });
+      }
+
+      const llmMessages = memory.buildLlmMessages();
+
+      // Snapshot the messages being sent to the LLM (truncate long content for UI)
+      const snapshotMessages = llmMessages.map((msg) => {
         const content = (msg as { content?: unknown }).content;
         if (typeof content === "string" && content.length > 3000) {
           return { ...msg, content: content.slice(0, 3000) + "…[truncated]" };
@@ -349,8 +388,9 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
         type: "context_snapshot",
         payload: {
           iteration,
-          messageCount: messages.length,
+          messageCount: llmMessages.length,
           messages: snapshotMessages,
+          memoryTokens: memory.getTokenCounts(),
         },
         timestamp: new Date().toISOString(),
       });
@@ -358,7 +398,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       const response = await client.chat.completions.create(
         {
           model,
-          messages,
+          messages: llmMessages,
           tools: tools.length > 0 ? tools : undefined,
           tool_choice: tools.length > 0 ? "auto" : undefined,
         },
@@ -392,7 +432,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       if (!choice) break;
 
       const assistantMessage = choice.message;
-      messages.push(assistantMessage);
+      memory.addMessage(assistantMessage);
 
       if (assistantMessage.content?.trim()) {
         await log("llm_message", {
@@ -441,7 +481,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
 
           await log("tool_result", {
             name: toolCall.function.name,
-            result: result.length > 800 ? result.slice(0, 800) + "…" : result,
+            result,
           });
         } catch (err) {
           if (err instanceof UserStopError) {
@@ -454,7 +494,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
             context: toolCall.function.name,
             message: result,
           });
-          messages.push({
+          memory.addMessage({
             role: "tool",
             tool_call_id: toolCall.id,
             content: result,
@@ -462,7 +502,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
           continue;
         }
 
-        messages.push({
+        memory.addMessage({
           role: "tool",
           tool_call_id: toolCall.id,
           content: result,
@@ -471,11 +511,17 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
     }
 
     if (!aborted) {
-      const sanitizedMessages = sanitizeMessagesForStorage(messages);
+      const { rawMessages, observations } = memory.getState();
+      const sanitizedMessages = sanitizeMessagesForStorage(rawMessages);
       try {
         await db
           .update(agentSessions)
-          .set({ status: "completed", result: finalResponse, messagesJson: sanitizedMessages })
+          .set({
+            status: "completed",
+            result: finalResponse,
+            messagesJson: sanitizedMessages,
+            observationsText: observations || null,
+          })
           .where(eq(agentSessions.id, sessionId));
       } catch (dbErr) {
         const dbErrMsg = dbErr instanceof Error ? dbErr.message : String(dbErr);
@@ -501,9 +547,14 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
   } finally {
     emitter.off("stop", onStop);
     if (aborted) {
+      const state = memory?.getState() ?? { rawMessages: [], observations: "" };
       await db
         .update(agentSessions)
-        .set({ status: "stopped", messagesJson: sanitizeMessagesForStorage(messages) })
+        .set({
+          status: "stopped",
+          messagesJson: sanitizeMessagesForStorage(state.rawMessages),
+          observationsText: state.observations || null,
+        })
         .where(eq(agentSessions.id, sessionId))
         .catch(() => {});
       await log("info", { message: "Agent stopped by user" }).catch(() => {});
@@ -511,6 +562,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
     for (const c of mcpClients) {
       await c.close().catch(() => {});
     }
+    await fileLogger?.close().catch(() => {});
     emitter.emit("done", {});
     setTimeout(() => removeEmitter(sessionId), 5000);
     // Keep context snapshot available for 10 min after session ends
