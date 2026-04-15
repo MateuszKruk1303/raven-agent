@@ -13,6 +13,16 @@ export const env = createEnv({
     NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
     // Filesystem tools sandbox root — required when using fs_read/fs_search/fs_write/fs_manage
     FS_ROOT: z.string().optional(),
+    // Langfuse observability
+    LANGFUSE_SECRET_KEY: z.string().optional(),
+    LANGFUSE_PUBLIC_KEY: z.string().optional(),
+    LANGFUSE_BASE_URL: z.string().optional(),
+    // Set to "true" to attach rule-based eval scores to Langfuse traces after each session.
+    // Requires LANGFUSE_SECRET_KEY + LANGFUSE_PUBLIC_KEY. Zero LLM calls, zero extra tokens.
+    LANGFUSE_EVALS_ENABLED: z
+      .string()
+      .optional()
+      .transform((v) => v === "true"),
   },
   runtimeEnv: process.env,
   emptyStringAsUndefined: true,

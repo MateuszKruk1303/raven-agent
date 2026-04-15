@@ -12,6 +12,8 @@ import { getBuiltinTool } from "./tools/index.js";
 import type { ToolContext } from "./tools/types.js";
 import { removeContext, updateContext } from "./context-store.js";
 import { createSessionLogger, type SessionLogger } from "./session-logger.js";
+import { createTrace, flushTrace } from "./langfuse-client.js";
+import { scoreSession } from "./evaluator.js";
 
 // ── Model pricing (USD per million tokens) ───────────────────────────────────
 const MODEL_PRICES: Record<string, { inputPerM: number; outputPerM: number }> = {
@@ -214,6 +216,19 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
   const model = session.model ?? "google/gemini-2.5-flash";
   fileLogger = createSessionLogger(sessionId, { task: session.task, model, createdAt: session.createdAt });
 
+  // Create Langfuse trace for this session (no-op if keys not configured)
+  const trace = createTrace({
+    sessionId,
+    name: "agent-session",
+    metadata: {
+      task: session.task,
+      model,
+      maxIterations: session.maxIterations ?? DEFAULT_MAX_ITERATIONS,
+      systemPromptId: session.systemPromptId,
+    },
+    tags: [model],
+  });
+
   await db
     .update(agentSessions)
     .set({ status: "running" })
@@ -360,9 +375,16 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       if (aborted) break;
       await log("iteration", { i: iteration, max: maxIterations });
 
+      const iterationSpan = trace?.span({
+        name: `iteration-${iteration}`,
+        metadata: { iteration, maxIterations },
+      });
+
       // Check memory thresholds — compress raw messages if they're too large
-      const wasCompressed = await memory.maybeCompress(client, log);
-      if (wasCompressed) {
+      const compressionResult = await memory.maybeCompress(client, log, undefined, iterationSpan ?? undefined);
+      if (compressionResult.compressed) {
+        totalInputTokens += compressionResult.inputTokens;
+        totalOutputTokens += compressionResult.outputTokens;
         const { observations } = memory.getState();
         await log("observations_updated", {
           tokens: observations.length,
@@ -393,6 +415,15 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
           memoryTokens: memory.getTokenCounts(),
         },
         timestamp: new Date().toISOString(),
+      });
+
+      const generation = iterationSpan?.generation({
+        name: "llm-call",
+        model,
+        input: snapshotMessages,
+        modelParameters: {
+          toolCount: tools.length,
+        },
       });
 
       const response = await client.chat.completions.create(
@@ -426,10 +457,30 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
           iterCostUsd,
           totalCostUsd,
         });
+
+        generation?.end({
+          output: response.choices[0]?.message,
+          usage: {
+            input: inputTokens,
+            output: outputTokens,
+            total: inputTokens + outputTokens,
+            unit: "TOKENS",
+          },
+          metadata: {
+            iterCostUsd,
+            totalCostUsd,
+            finishReason: response.choices[0]?.finish_reason,
+          },
+        });
+      } else {
+        generation?.end({ output: response.choices[0]?.message });
       }
 
       const choice = response.choices[0];
-      if (!choice) break;
+      if (!choice) {
+        iterationSpan?.end();
+        break;
+      }
 
       const assistantMessage = choice.message;
       memory.addMessage(assistantMessage);
@@ -447,6 +498,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
         choice.finish_reason === "stop" ||
         !assistantMessage.tool_calls?.length
       ) {
+        iterationSpan?.end({ output: { response: finalResponse } });
         break;
       }
 
@@ -469,6 +521,11 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
           if (!handler)
             throw new Error(`Unknown tool: ${toolCall.function.name}`);
 
+          const toolSpan = iterationSpan?.span({
+            name: `tool:${toolCall.function.name}`,
+            input: args,
+          });
+
           result = await executeToolWithRetry(
             handler,
             args,
@@ -478,6 +535,8 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
             emitter,
             abortController.signal,
           );
+
+          toolSpan?.end({ output: { result } });
 
           await log("tool_result", {
             name: toolCall.function.name,
@@ -508,6 +567,8 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
           content: result,
         });
       }
+
+      iterationSpan?.end();
     }
 
     if (!aborted) {
@@ -533,6 +594,10 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
           .where(eq(agentSessions.id, sessionId));
       }
       await log("response", { message: finalResponse });
+      trace?.update({
+        output: { response: finalResponse },
+        metadata: { status: "completed", totalInputTokens, totalOutputTokens },
+      });
     }
   } catch (err) {
     // aborted = true means the throw came from AbortController — not a real error
@@ -543,6 +608,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
         .set({ status: "error", result: message })
         .where(eq(agentSessions.id, sessionId));
       await log("error", { context: "agent", message });
+      trace?.update({ metadata: { status: "error", error: message } });
     }
   } finally {
     emitter.off("stop", onStop);
@@ -558,11 +624,16 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
         .where(eq(agentSessions.id, sessionId))
         .catch(() => {});
       await log("info", { message: "Agent stopped by user" }).catch(() => {});
+      trace?.update({ metadata: { status: "stopped" } });
     }
     for (const c of mcpClients) {
       await c.close().catch(() => {});
     }
     await fileLogger?.close().catch(() => {});
+    // Flush Langfuse events for this session before cleanup
+    await flushTrace(sessionId).catch(() => {});
+    // Attach rule-based eval scores to the trace (no-op if LANGFUSE_EVALS_ENABLED is not set)
+    await scoreSession(sessionId).catch(() => {});
     emitter.emit("done", {});
     setTimeout(() => removeEmitter(sessionId), 5000);
     // Keep context snapshot available for 10 min after session ends

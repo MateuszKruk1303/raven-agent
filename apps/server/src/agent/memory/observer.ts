@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import type { LangfuseParent } from "langfuse";
 
 const OBSERVER_SYSTEM_PROMPT = `You are a memory observer agent. Your job is to compress conversation messages into concise, structured observations.
 
@@ -21,6 +22,12 @@ Rules:
 - Preserve exact names, values, identifiers.
 - Do NOT invent information not present in the messages.`;
 
+export interface ObserverResult {
+  observations: string;
+  inputTokens: number;
+  outputTokens: number;
+}
+
 /**
  * Observer agent: compresses raw messages into dated, emoji-prioritized observations.
  * Appends new observations after existing ones (does not modify the existing block).
@@ -31,7 +38,8 @@ export async function runObserver(
   messages: OpenAI.ChatCompletionMessageParam[],
   existingObservations: string,
   date: string,
-): Promise<string> {
+  langfuseParent?: LangfuseParent,
+): Promise<ObserverResult> {
   const messagesText = messages
     .map((msg) => {
       const role = msg.role.toUpperCase();
@@ -89,6 +97,16 @@ Add new observations for the messages above (placed after the existing block):`
 Compress these messages into observations:
 ${messagesText}`;
 
+  const generation = langfuseParent?.generation({
+    name: "memory-observer",
+    model,
+    input: [
+      { role: "system", content: OBSERVER_SYSTEM_PROMPT },
+      { role: "user", content: prompt },
+    ],
+    metadata: { messageCount: messages.length },
+  });
+
   const response = await client.chat.completions.create({
     model,
     messages: [
@@ -100,8 +118,25 @@ ${messagesText}`;
   });
 
   const newObservations = response.choices[0]?.message.content?.trim() ?? "";
+  const inputTokens = response.usage?.prompt_tokens ?? 0;
+  const outputTokens = response.usage?.completion_tokens ?? 0;
 
-  if (!newObservations) return existingObservations;
-  if (existingObservations) return `${existingObservations}\n\n${newObservations}`;
-  return newObservations;
+  generation?.end({
+    output: newObservations,
+    usage: response.usage
+      ? {
+          input: inputTokens,
+          output: outputTokens,
+          total: response.usage.total_tokens,
+          unit: "TOKENS",
+        }
+      : undefined,
+  });
+
+  let observations: string;
+  if (!newObservations) observations = existingObservations;
+  else if (existingObservations) observations = `${existingObservations}\n\n${newObservations}`;
+  else observations = newObservations;
+
+  return { observations, inputTokens, outputTokens };
 }

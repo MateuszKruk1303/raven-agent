@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import type { LangfuseParent } from "langfuse";
 import { runObserver } from "./observer.js";
 import { runReflector } from "./reflector.js";
 import { estimateMessagesTokens, estimateTokens } from "./token-counter.js";
@@ -64,7 +65,8 @@ export class MemoryManager {
 
   /**
    * Check thresholds and run compression if needed.
-   * Returns true if compression was performed.
+   * Returns { compressed, inputTokens, outputTokens } where token counts cover
+   * all LLM calls made during compression (observer + optional reflector).
    *
    * Should be called before each LLM invocation.
    */
@@ -72,14 +74,17 @@ export class MemoryManager {
     client: OpenAI,
     log: LogFn,
     model: string = MEMORY_MODEL,
-  ): Promise<boolean> {
+    langfuseParent?: LangfuseParent,
+  ): Promise<{ compressed: boolean; inputTokens: number; outputTokens: number }> {
     const rawTokens = estimateMessagesTokens(this.rawMessages);
 
     if (rawTokens < RAW_MESSAGES_TOKEN_THRESHOLD) {
-      return false;
+      return { compressed: false, inputTokens: 0, outputTokens: 0 };
     }
 
     const date = new Date().toISOString().slice(0, 10);
+    let compressionInputTokens = 0;
+    let compressionOutputTokens = 0;
 
     await log("memory_compressing", {
       rawTokens,
@@ -88,13 +93,17 @@ export class MemoryManager {
     });
 
     // Observer: compress raw messages into observations
-    this.observations = await runObserver(
+    const observerResult = await runObserver(
       client,
       model,
       this.rawMessages,
       this.observations,
       date,
+      langfuseParent,
     );
+    this.observations = observerResult.observations;
+    compressionInputTokens += observerResult.inputTokens;
+    compressionOutputTokens += observerResult.outputTokens;
 
     // Trim raw messages, keeping only the most recent window for continuity
     this.rawMessages = this.trimToRecentMessages(this.rawMessages);
@@ -106,11 +115,15 @@ export class MemoryManager {
         obsTokens,
         threshold: OBSERVATIONS_TOKEN_THRESHOLD,
       });
-      this.observations = await runReflector(
+      const reflectorResult = await runReflector(
         client,
         model,
         this.observations,
+        langfuseParent,
       );
+      this.observations = reflectorResult.observations;
+      compressionInputTokens += reflectorResult.inputTokens;
+      compressionOutputTokens += reflectorResult.outputTokens;
     }
 
     await log("memory_compressed", {
@@ -118,7 +131,7 @@ export class MemoryManager {
       keptMessageCount: this.rawMessages.length,
     });
 
-    return true;
+    return { compressed: true, inputTokens: compressionInputTokens, outputTokens: compressionOutputTokens };
   }
 
   /** Current token estimates for logging */

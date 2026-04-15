@@ -1,5 +1,7 @@
 "use client";
 
+import { SessionMetrics } from "./session-metrics";
+import { LogFileViewer } from "./log-file-viewer";
 import { Badge } from "@raven-agent/ui/components/badge";
 import { Button } from "@raven-agent/ui/components/button";
 import { Textarea } from "@raven-agent/ui/components/textarea";
@@ -492,7 +494,7 @@ export default function SessionPage() {
   const [streaming, setStreaming] = useState(false);
   const [done, setDone] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [activeTab, setActiveTab] = useState<"logs" | "context">("logs");
+  const [activeTab, setActiveTab] = useState<"logs" | "context" | "metrics" | "logfile">("logs");
   const [reconnectKey, setReconnectKey] = useState(0);
   const [continueInput, setContinueInput] = useState("");
   const [continuing, setContinuing] = useState(false);
@@ -816,28 +818,60 @@ export default function SessionPage() {
 
       {/* Tab bar */}
       <div className="shrink-0 flex border-b border-border">
-        {(["logs", "context"] as const).map((tab) => (
-          <button
-            key={tab}
-            onClick={() => setActiveTab(tab)}
-            className={`px-4 py-2 text-xs font-medium border-b-2 transition-colors ${
-              activeTab === tab
-                ? "border-primary text-foreground"
-                : "border-transparent text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {tab === "logs" ? "Logs" : (
-              <span className="flex items-center gap-1.5">
-                Context
-                {context && (
-                  <span className="text-[9px] bg-muted text-muted-foreground px-1 py-0.5 rounded">
-                    {context.messageCount}
-                  </span>
-                )}
+        <button
+          onClick={() => setActiveTab("logs")}
+          className={`px-4 py-2 text-xs font-medium border-b-2 transition-colors ${
+            activeTab === "logs"
+              ? "border-primary text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Logs
+        </button>
+        <button
+          onClick={() => setActiveTab("context")}
+          className={`px-4 py-2 text-xs font-medium border-b-2 transition-colors ${
+            activeTab === "context"
+              ? "border-primary text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <span className="flex items-center gap-1.5">
+            Context
+            {context && (
+              <span className="text-[9px] bg-muted text-muted-foreground px-1 py-0.5 rounded">
+                {context.messageCount}
               </span>
             )}
-          </button>
-        ))}
+          </span>
+        </button>
+        <button
+          onClick={() => setActiveTab("metrics")}
+          className={`px-4 py-2 text-xs font-medium border-b-2 transition-colors ${
+            activeTab === "metrics"
+              ? "border-primary text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <span className="flex items-center gap-1.5">
+            Metrics
+            {logs.length > 0 && (
+              <span className="text-[9px] bg-muted text-muted-foreground px-1 py-0.5 rounded">
+                {logs.filter((l) => l.type === "iteration").length}
+              </span>
+            )}
+          </span>
+        </button>
+        <button
+          onClick={() => setActiveTab("logfile")}
+          className={`px-4 py-2 text-xs font-medium border-b-2 transition-colors ${
+            activeTab === "logfile"
+              ? "border-primary text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Log File
+        </button>
       </div>
 
       {/* Logs tab */}
@@ -985,6 +1019,28 @@ export default function SessionPage() {
 
           <div ref={bottomRef} />
         </div>
+      )}
+
+      {/* Log File tab */}
+      {activeTab === "logfile" && (
+        <LogFileViewer sessionId={sessionId} />
+      )}
+
+      {/* Metrics tab */}
+      {activeTab === "metrics" && (
+        <SessionMetrics
+          logs={logs}
+          session={
+            session
+              ? {
+                  status: session.status,
+                  model: session.model,
+                  maxIterations: session.maxIterations,
+                  createdAt: session.createdAt,
+                }
+              : null
+          }
+        />
       )}
 
       {/* Context tab */}

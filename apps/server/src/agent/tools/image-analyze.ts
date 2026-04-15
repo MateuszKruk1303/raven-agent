@@ -1,6 +1,7 @@
 import { access, readFile } from "node:fs/promises";
 import { extname, isAbsolute, resolve } from "node:path";
 
+import { getTrace } from "../langfuse-client.js";
 import type { BuiltinTool } from "./types";
 
 type GeminiPart =
@@ -74,16 +75,16 @@ const imageAnalyzeTool: BuiltinTool = {
   id: "image_analyze",
   displayName: "Image Analyze",
   description:
-    "Analyze one or more images using Google Gemini Vision — describes contents in detail and extracts all text (OCR)",
+    "Describes the visual contents of one or more images and transcribes any text visible in them (OCR). Does NOT interpret, reason about, or solve anything — raw description only.",
   category: "vision",
   definition: {
     type: "function",
     function: {
       name: "image_analyze",
       description:
-        "Analyze one or more images using Google Gemini Vision. " +
-        "Returns a detailed description of the visual contents and, if any text is present, " +
-        "transcribes it exactly as it appears in the image. " +
+        "Returns a thorough visual description of one or more images and transcribes any text found in them (OCR). " +
+        "This tool ONLY describes what is literally visible — it does NOT interpret meaning, draw conclusions, solve problems, or answer questions. " +
+        "Use it to obtain raw image content; apply your own reasoning to the description afterwards. " +
         "Each image can be a publicly accessible URL or an absolute local file path.",
       parameters: {
         type: "object",
@@ -92,24 +93,25 @@ const imageAnalyzeTool: BuiltinTool = {
             type: "array",
             items: { type: "string" },
             description:
-              "List of image sources to analyze. Each item must be either a public URL " +
+              "List of image sources to describe. Each item must be either a public URL " +
               "(https://...) or an absolute local file path. Supported formats: JPEG, PNG, GIF, WebP, BMP.",
           },
-          prompt: {
+          focus: {
             type: "string",
             description:
-              "Optional custom instruction to guide the analysis, e.g. " +
-              "'Focus on the chart data' or 'List all product names visible'. " +
-              "If omitted, the tool performs a full general analysis with OCR.",
+              "Optional hint that tells the tool HOW to structure or focus the description — " +
+              "e.g. 'describe each cell of the 3x4 grid separately' or 'list every visible text label'. " +
+              "Must request a description of image contents only. " +
+              "Do NOT use this to ask for conclusions, answers, or reasoning — the tool will ignore such requests.",
           },
         },
         required: ["images"],
       },
     },
   },
-  handler: async (args) => {
+  handler: async (args, context) => {
     const sources = args.images as string[];
-    const customPrompt = args.prompt as string | undefined;
+    const focus = args.focus as string | undefined;
 
     if (!sources.length) {
       return "Error: no images provided.";
@@ -138,27 +140,45 @@ const imageAnalyzeTool: BuiltinTool = {
       return `Error loading images:\n${loadErrors.join("\n")}`;
     }
 
+    const focusClause = focus
+      ? `\n\nDescription focus (follow this structure exactly): ${focus}`
+      : "";
+
     const analysisInstruction =
-      customPrompt ??
-      "Analyze the image(s) in detail:\n" +
-        "1. Describe everything you see — objects, people, scenes, colors, layout, style.\n" +
-        "2. If there is any text anywhere in the image, transcribe it exactly, word for word, " +
-        "preserving line breaks and formatting as closely as possible.\n" +
-        "3. Note any logos, symbols, charts, diagrams, or UI elements and explain them.\n" +
-        "Be thorough and precise.";
+      "Your task is to produce a precise, factual description of what is visible in the image(s)." +
+      focusClause + "\n\n" +
+      "Rules:\n" +
+      "1. Describe every visible element — objects, people, scenes, colors, layout, spatial arrangement.\n" +
+      "2. If the image has a grid, table, or divided sections, describe each section individually, " +
+      "using row/column coordinates (e.g. Row 1 Col 3: ...).\n" +
+      "3. Transcribe ALL text exactly as it appears — word for word, preserving formatting.\n" +
+      "4. Describe logos, symbols, charts, diagrams, UI elements accurately.\n" +
+      "5. DO NOT answer questions, draw conclusions, or solve tasks — only report what you see.\n" +
+      "Be systematic and exhaustive.";
 
     const parts: GeminiPart[] = [{ text: analysisInstruction }, ...imageParts];
+
+    const model = process.env.GEMINI_VISION_MODEL ?? "gemini-2.5-flash";
+    // thinkingConfig is supported on gemini-2.5-* models only
+    const supportsThinking = model.startsWith("gemini-2.5");
 
     const body = {
       contents: [{ parts }],
       generationConfig: {
-        temperature: 0.2,
+        temperature: 0.1,
         maxOutputTokens: 8192,
+        ...(supportsThinking && { thinkingConfig: { thinkingBudget: 2048 } }),
       },
     };
-
-    const model = "gemini-2.5-flash";
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+
+    const trace = getTrace(context.sessionId);
+    const generation = trace?.generation({
+      name: "image-analyze",
+      model: `google/${model}`,
+      input: { images: sources, focus },
+      metadata: { imageCount: sources.length },
+    });
 
     const res = await fetch(endpoint, {
       method: "POST",
@@ -169,6 +189,7 @@ const imageAnalyzeTool: BuiltinTool = {
 
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
+      generation?.end({ output: `error: ${res.status}`, level: "ERROR" });
       return `Gemini API error (${res.status}): ${errText}`;
     }
 
@@ -177,10 +198,12 @@ const imageAnalyzeTool: BuiltinTool = {
         content?: { parts?: Array<{ text?: string }> };
         finishReason?: string;
       }>;
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
       error?: { message: string };
     };
 
     if (json.error) {
+      generation?.end({ output: `error: ${json.error.message}`, level: "ERROR" });
       return `Gemini API error: ${json.error.message}`;
     }
 
@@ -191,8 +214,21 @@ const imageAnalyzeTool: BuiltinTool = {
       .trim();
 
     if (!text) {
+      generation?.end({ output: "empty response", level: "WARNING" });
       return "Gemini returned an empty response.";
     }
+
+    generation?.end({
+      output: text,
+      usage: json.usageMetadata
+        ? {
+            input: json.usageMetadata.promptTokenCount,
+            output: json.usageMetadata.candidatesTokenCount,
+            total: json.usageMetadata.totalTokenCount,
+            unit: "TOKENS",
+          }
+        : undefined,
+    });
 
     return text;
   },

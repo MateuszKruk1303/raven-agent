@@ -1,4 +1,4 @@
-import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
+import { createWriteStream, mkdirSync, readdirSync, type WriteStream } from "node:fs";
 import { join } from "node:path";
 
 const LOGS_DIR = process.env.AGENT_LOGS_DIR
@@ -196,6 +196,25 @@ function formatEntry(type: string, payload: Record<string, unknown>): string {
   }
 
   return parts.join("\n") + "\n";
+}
+
+// ── File lookup ───────────────────────────────────────────────────────────────
+
+/**
+ * Finds the log file path for a given sessionId.
+ * Filenames are `{YYYYMMDD}_{HHMMSS}_{shortId}.log` where shortId = sessionId.slice(0, 8).
+ * Returns null if no matching file is found.
+ */
+export function findLogFile(sessionId: string): string | null {
+  const shortId = sessionId.slice(0, 8);
+  try {
+    ensureLogsDir();
+    const files = readdirSync(LOGS_DIR);
+    const match = files.find((f) => f.endsWith(`${shortId}.log`));
+    return match ? join(LOGS_DIR, match) : null;
+  } catch {
+    return null;
+  }
 }
 
 // ── Public interface ──────────────────────────────────────────────────────────

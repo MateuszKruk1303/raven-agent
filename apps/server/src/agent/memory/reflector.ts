@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import type { LangfuseParent } from "langfuse";
 
 const REFLECTOR_SYSTEM_PROMPT = `You are a memory reflector agent. Your job is garbage-collect observations by removing outdated or irrelevant entries.
 
@@ -20,6 +21,12 @@ Date: YYYY-MM-DD
 - 🟡 HH:MM ...
 - 🟢 HH:MM ...`;
 
+export interface ReflectorResult {
+  observations: string;
+  inputTokens: number;
+  outputTokens: number;
+}
+
 /**
  * Reflector agent: garbage-collects the observations block when it exceeds the token threshold.
  * Removes redundant/completed entries while preserving critical information.
@@ -28,7 +35,21 @@ export async function runReflector(
   client: OpenAI,
   model: string,
   observations: string,
-): Promise<string> {
+  langfuseParent?: LangfuseParent,
+): Promise<ReflectorResult> {
+  const generation = langfuseParent?.generation({
+    name: "memory-reflector",
+    model,
+    input: [
+      { role: "system", content: REFLECTOR_SYSTEM_PROMPT },
+      {
+        role: "user",
+        content: `Garbage-collect these observations, removing outdated or irrelevant entries:\n\n${observations}`,
+      },
+    ],
+    metadata: { observationsLength: observations.length },
+  });
+
   const response = await client.chat.completions.create({
     model,
     messages: [
@@ -42,5 +63,21 @@ export async function runReflector(
     max_tokens: 4000,
   });
 
-  return response.choices[0]?.message.content?.trim() ?? observations;
+  const result = response.choices[0]?.message.content?.trim() ?? observations;
+  const inputTokens = response.usage?.prompt_tokens ?? 0;
+  const outputTokens = response.usage?.completion_tokens ?? 0;
+
+  generation?.end({
+    output: result,
+    usage: response.usage
+      ? {
+          input: inputTokens,
+          output: outputTokens,
+          total: response.usage.total_tokens,
+          unit: "TOKENS",
+        }
+      : undefined,
+  });
+
+  return { observations: result, inputTokens, outputTokens };
 }

@@ -6,6 +6,8 @@ import { db } from "@raven-agent/db";
 import { agentLogs, agentSessions } from "@raven-agent/db/schema";
 import { env } from "@raven-agent/env/server";
 import { eq } from "drizzle-orm";
+import { readFileSync, statSync } from "node:fs";
+import { basename } from "node:path";
 
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -14,6 +16,7 @@ import { streamSSE } from "hono/streaming";
 import { runAgent } from "./agent/runner.js";
 import { getOrCreateEmitter } from "./agent/emitter.js";
 import { getContext } from "./agent/context-store.js";
+import { findLogFile } from "./agent/session-logger.js";
 import {
   spawnMcp,
   killMcp,
@@ -327,6 +330,121 @@ app.post("/mcp/live-status", async (c) => {
   const body = await c.req.json<{ serverIds: string[] }>();
   const { serverIds = [] } = body;
   return c.json(getLiveStatuses(serverIds));
+});
+
+// ── Log file endpoints ───────────────────────────────────────────────────────
+
+// Regex that matches the start of a log entry line:
+// e.g. "2026-04-14T19:41:11.752Z  [tool_call]  name=fs_read"
+const LOG_ENTRY_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z\s{2}\[(\w+)\]/;
+
+/** Read file lines synchronously — fine for files up to a few MB. */
+function readAllLines(filePath: string): string[] {
+  const content = readFileSync(filePath, "utf8");
+  return content.split("\n");
+}
+
+/** Count occurrences of each log type from all entry-header lines. */
+function computeTypeCounts(lines: string[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const line of lines) {
+    const m = LOG_ENTRY_RE.exec(line);
+    if (m?.[1]) {
+      counts[m[1]] = (counts[m[1]] ?? 0) + 1;
+    }
+  }
+  return counts;
+}
+
+/** File metadata + type distribution (single pass). */
+app.get("/agent/logs/file/:sessionId", (c) => {
+  const sessionId = c.req.param("sessionId");
+  const filePath = findLogFile(sessionId);
+
+  if (!filePath) return c.json({ found: false });
+
+  try {
+    const stat = statSync(filePath);
+    const lines = readAllLines(filePath);
+    const typeCounts = computeTypeCounts(lines);
+
+    return c.json({
+      found: true,
+      fileName: basename(filePath),
+      sizeBytes: stat.size,
+      totalLines: lines.length,
+      modifiedAt: stat.mtime.toISOString(),
+      typeCounts,
+    });
+  } catch {
+    return c.json({ found: false });
+  }
+});
+
+/** Paginated lines — ?from=0&count=200 */
+app.get("/agent/logs/file/:sessionId/lines", (c) => {
+  const sessionId = c.req.param("sessionId");
+  const from  = Math.max(0, parseInt(c.req.query("from")  ?? "0", 10));
+  const count = Math.min(500, Math.max(1, parseInt(c.req.query("count") ?? "200", 10)));
+
+  const filePath = findLogFile(sessionId);
+  if (!filePath) return c.json({ found: false, lines: [], from, count });
+
+  try {
+    const all = readAllLines(filePath);
+    const slice = all.slice(from, from + count);
+    return c.json({ found: true, lines: slice, from, count: slice.length, totalLines: all.length });
+  } catch {
+    return c.json({ found: false, lines: [], from, count });
+  }
+});
+
+/** Full-text search — ?q=...&max=100 */
+app.get("/agent/logs/file/:sessionId/search", (c) => {
+  const sessionId = c.req.param("sessionId");
+  const q   = (c.req.query("q") ?? "").trim();
+  const max = Math.min(200, Math.max(1, parseInt(c.req.query("max") ?? "100", 10)));
+
+  if (!q) return c.json({ found: true, results: [], total: 0 });
+
+  const filePath = findLogFile(sessionId);
+  if (!filePath) return c.json({ found: false, results: [], total: 0 });
+
+  try {
+    const all  = readAllLines(filePath);
+    const lower = q.toLowerCase();
+    const results: Array<{ lineNo: number; line: string }> = [];
+
+    for (let i = 0; i < all.length; i++) {
+      if (all[i]!.toLowerCase().includes(lower)) {
+        results.push({ lineNo: i + 1, line: all[i]! });
+        if (results.length >= max) break;
+      }
+    }
+
+    return c.json({ found: true, results, total: results.length, capped: results.length >= max });
+  } catch {
+    return c.json({ found: false, results: [], total: 0 });
+  }
+});
+
+/** Download raw log file. */
+app.get("/agent/logs/file/:sessionId/download", (c) => {
+  const sessionId = c.req.param("sessionId");
+  const filePath = findLogFile(sessionId);
+  if (!filePath) return c.json({ error: "Log file not found" }, 404);
+
+  try {
+    const content = readFileSync(filePath, "utf8");
+    return new Response(content, {
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${basename(filePath)}"`,
+      },
+    });
+  } catch {
+    return c.json({ error: "Failed to read log file" }, 500);
+  }
 });
 
 // ── Context snapshot endpoint ────────────────────────────────────────────────

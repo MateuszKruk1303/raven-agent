@@ -26,6 +26,7 @@ const BUILTIN_TOOLS: Record<string, import("./types").BuiltinTool> = {
   calculator: calculatorTool,
   firecrawl_scraper: firecrawlScraperTool,
   image_analyze: imageAnalyzeTool,
+  describe_image: imageAnalyzeTool, // alias for sessions using the old renamed key
   electricity_board: electricityBoardTool,
   centrala_query: centralaQueryTool,
   railway_api: railwayApiTool,
