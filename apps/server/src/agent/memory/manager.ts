@@ -8,6 +8,7 @@ import {
   MEMORY_MODEL,
   OBSERVATIONS_TOKEN_THRESHOLD,
   RAW_MESSAGES_TOKEN_THRESHOLD,
+  type MemoryConfig,
 } from "./types.js";
 
 type LogFn = (type: string, payload: Record<string, unknown>) => Promise<void>;
@@ -25,27 +26,48 @@ export class MemoryManager {
   private systemMessage: OpenAI.ChatCompletionMessageParam;
   private rawMessages: OpenAI.ChatCompletionMessageParam[];
   private observations: string;
+  /** Dynamic context injected between system prompt and memory (e.g. task plan) */
+  private dynamicContext: string = "";
+  /** Effective thresholds — defaults overridden by session MemoryConfig */
+  private readonly rawThreshold: number;
+  private readonly observationThreshold: number;
+  private readonly keepAfterCompression: number;
 
   constructor(
     systemMessage: OpenAI.ChatCompletionMessageParam,
     rawMessages: OpenAI.ChatCompletionMessageParam[],
     observations: string,
+    config?: MemoryConfig,
   ) {
     this.systemMessage = systemMessage;
     this.rawMessages = rawMessages;
     this.observations = observations;
+    this.rawThreshold = config?.rawThreshold ?? RAW_MESSAGES_TOKEN_THRESHOLD;
+    this.observationThreshold = config?.observationThreshold ?? OBSERVATIONS_TOKEN_THRESHOLD;
+    this.keepAfterCompression = config?.keepAfterCompression ?? KEEP_AFTER_COMPRESSION_TOKENS;
+  }
+
+  /**
+   * Set dynamic context shown between the base system prompt and memory observations.
+   * Used to inject the current task plan on each iteration without modifying the base prompt.
+   */
+  setDynamicContext(context: string): void {
+    this.dynamicContext = context;
   }
 
   /**
    * Build the messages array to pass to the LLM.
-   * Injects observations into the system message so the model sees compressed memory
-   * before the raw recent messages.
+   * Order: base system prompt → dynamic context (task plan) → memory observations → raw messages
    */
   buildLlmMessages(): OpenAI.ChatCompletionMessageParam[] {
     let systemContent =
       typeof this.systemMessage.content === "string"
         ? this.systemMessage.content
         : "";
+
+    if (this.dynamicContext) {
+      systemContent += `\n\n---\n${this.dynamicContext}`;
+    }
 
     if (this.observations) {
       systemContent +=
@@ -78,7 +100,7 @@ export class MemoryManager {
   ): Promise<{ compressed: boolean; inputTokens: number; outputTokens: number }> {
     const rawTokens = estimateMessagesTokens(this.rawMessages);
 
-    if (rawTokens < RAW_MESSAGES_TOKEN_THRESHOLD) {
+    if (rawTokens < this.rawThreshold) {
       return { compressed: false, inputTokens: 0, outputTokens: 0 };
     }
 
@@ -88,7 +110,7 @@ export class MemoryManager {
 
     await log("memory_compressing", {
       rawTokens,
-      threshold: RAW_MESSAGES_TOKEN_THRESHOLD,
+      threshold: this.rawThreshold,
       messageCount: this.rawMessages.length,
     });
 
@@ -110,10 +132,10 @@ export class MemoryManager {
 
     // Reflector: garbage-collect if observations block is also too large
     const obsTokens = estimateTokens(this.observations);
-    if (obsTokens > OBSERVATIONS_TOKEN_THRESHOLD) {
+    if (obsTokens > this.observationThreshold) {
       await log("memory_reflecting", {
         obsTokens,
-        threshold: OBSERVATIONS_TOKEN_THRESHOLD,
+        threshold: this.observationThreshold,
       });
       const reflectorResult = await runReflector(
         client,
@@ -129,6 +151,14 @@ export class MemoryManager {
     await log("memory_compressed", {
       observationTokens: estimateTokens(this.observations),
       keptMessageCount: this.rawMessages.length,
+    });
+
+    // Continuation hint — prevents agent confusion after history truncation
+    this.rawMessages.push({
+      role: "user",
+      content:
+        "[System: Earlier conversation was compressed into memory observations above. " +
+        "Continue naturally — do not mention the compression or memory mechanics.]",
     });
 
     return { compressed: true, inputTokens: compressionInputTokens, outputTokens: compressionOutputTokens };
@@ -170,7 +200,7 @@ export class MemoryManager {
 
     for (let i = messages.length - 1; i >= 0; i--) {
       const msgTokens = estimateMessagesTokens([messages[i]!]);
-      if (tokenCount + msgTokens > KEEP_AFTER_COMPRESSION_TOKENS) break;
+      if (tokenCount + msgTokens > this.keepAfterCompression) break;
       tokenCount += msgTokens;
       cutIndex = i;
     }
@@ -199,6 +229,7 @@ export function createMemoryManager(
   storedMessages: OpenAI.ChatCompletionMessageParam[] | null,
   observations: string,
   task: string,
+  config?: MemoryConfig,
 ): MemoryManager {
   const systemMessage: OpenAI.ChatCompletionMessageParam = {
     role: "system",
@@ -216,5 +247,5 @@ export function createMemoryManager(
     rawMessages = [{ role: "user", content: task }];
   }
 
-  return new MemoryManager(systemMessage, rawMessages, observations);
+  return new MemoryManager(systemMessage, rawMessages, observations, config);
 }

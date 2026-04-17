@@ -3,6 +3,7 @@ import { systemPromptsRouter } from "./systemPrompts";
 import { toolsRouter } from "./tools";
 import { mcpServersRouter } from "./mcpServers";
 import { sessionsRouter } from "./sessions";
+import { tasksRouter } from "./tasks";
 
 export const appRouter = router({
   healthCheck: publicProcedure.query(() => {
@@ -18,6 +19,7 @@ export const appRouter = router({
   tools: toolsRouter,
   mcpServers: mcpServersRouter,
   sessions: sessionsRouter,
+  tasks: tasksRouter,
 });
 
 export type AppRouter = typeof appRouter;

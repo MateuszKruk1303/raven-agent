@@ -1,13 +1,15 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { db } from "@raven-agent/db";
-import { agentLogs, agentSessions, mcpServers } from "@raven-agent/db/schema";
-import { eq, inArray } from "drizzle-orm";
+import { agentLogs, agentSessions, agentTasks, mcpServers } from "@raven-agent/db/schema";
+import type { TaskPriority, TaskStatus } from "@raven-agent/db/schema";
+import { asc, eq, inArray } from "drizzle-orm";
 import type { EventEmitter } from "events";
 import OpenAI from "openai";
 import { getOrCreateEmitter, removeEmitter } from "./emitter.js";
 import { UserStopError } from "./errors.js";
 import { createMemoryManager, type MemoryManager } from "./memory/manager.js";
+import type { MemoryConfig } from "./memory/types.js";
 import { getBuiltinTool } from "./tools/index.js";
 import type { ToolContext } from "./tools/types.js";
 import { removeContext, updateContext } from "./context-store.js";
@@ -41,6 +43,7 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 const RETRY_DELAYS_MS: number[] = [10_000, 20_000];
 // Delays between rate-limit retries (attempt 1→2, 2→3)
 const RATE_LIMIT_DELAYS_MS: number[] = [30_000, 60_000];
+
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -149,6 +152,68 @@ async function executeToolWithRetry(
   return "Error: unexpected retry exhaustion";
 }
 
+// ── Task plan helpers ─────────────────────────────────────────────────────────
+
+type AgentTask = {
+  id: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  dependsOn: string[];
+  priority: TaskPriority;
+  result: string | null;
+  taskOrder: number;
+};
+
+function buildTaskPlanSection(tasks: AgentTask[]): string {
+  if (tasks.length === 0) return "";
+
+  const done = tasks.filter((t) => t.status === "done").length;
+  const ICON: Record<TaskStatus, string> = {
+    pending: "⬜",
+    in_progress: "🔄",
+    done: "✅",
+    blocked: "🚫",
+    skipped: "⏭️",
+  };
+
+  const lines: string[] = [
+    `## TASK PLAN (${done}/${tasks.length} completed)`,
+    "",
+    "Work through tasks in order. Respect dependencies (a task can only start when all its `requires` tasks are done).",
+    "Use the `task_update` tool to mark each task as `in_progress` when you start it, and `done` (with result summary) when you finish.",
+    "When all tasks are complete, write a final summary.",
+    "",
+  ];
+
+  for (const task of tasks) {
+    const icon = ICON[task.status] ?? "?";
+    const deps =
+      task.dependsOn.length > 0 ? ` | requires: ${task.dependsOn.join(", ")}` : "";
+    lines.push(`${icon} [${task.id}] ${task.title}${deps}`);
+    if (task.description) {
+      lines.push(`   ${task.description}`);
+    }
+    if (task.result) {
+      lines.push(`   → ${task.result}`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Returns tasks eligible to start: pending tasks whose dependencies are all done.
+ */
+function getEligibleTasks(tasks: AgentTask[]): AgentTask[] {
+  const doneIds = new Set(tasks.filter((t) => t.status === "done").map((t) => t.id));
+  return tasks.filter(
+    (t) =>
+      t.status === "pending" &&
+      t.dependsOn.every((dep) => doneIds.has(dep)),
+  );
+}
+
 /**
  * Sanitize messages before storing in PostgreSQL JSONB.
  * Strips null bytes and truncates oversized string fields that could cause
@@ -215,6 +280,17 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
   // Open the per-session log file (one file per session, streaming append)
   const model = session.model ?? "google/gemini-2.5-flash";
   fileLogger = createSessionLogger(sessionId, { task: session.task, model, createdAt: session.createdAt });
+
+  // Parse per-session config
+  const iterationTimeoutMs: number | null = session.iterationTimeoutMs ?? null;
+  const memoryConfig: MemoryConfig | undefined = (() => {
+    if (!session.memoryConfigJson) return undefined;
+    try {
+      return JSON.parse(session.memoryConfigJson) as MemoryConfig;
+    } catch {
+      return undefined;
+    }
+  })();
 
   // Create Langfuse trace for this session (no-op if keys not configured)
   const trace = createTrace({
@@ -355,7 +431,36 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       storedMessages,
       session.observationsText ?? "",
       session.task,
+      memoryConfig,
     );
+
+    // Load task plan (if any) for this session
+    const sessionTasks = (await db
+      .select()
+      .from(agentTasks)
+      .where(eq(agentTasks.sessionId, sessionId))
+      .orderBy(asc(agentTasks.taskOrder))) as AgentTask[];
+
+    const hasTasks = sessionTasks.length > 0;
+
+    if (hasTasks) {
+      // Auto-start the first eligible task if nothing is in_progress yet
+      const inProgress = sessionTasks.find((t) => t.status === "in_progress");
+      if (!inProgress) {
+        const eligible = getEligibleTasks(sessionTasks);
+        if (eligible[0]) {
+          await db
+            .update(agentTasks)
+            .set({ status: "in_progress", startedAt: new Date() })
+            .where(eq(agentTasks.id, eligible[0].id));
+          eligible[0].status = "in_progress";
+          await log("task_started", { taskId: eligible[0].id, title: eligible[0].title });
+        }
+      }
+
+      // Inject initial task plan into memory dynamic context
+      memory.setDynamicContext(buildTaskPlanSection(sessionTasks));
+    }
 
     // Log the full system prompt so the file reflects exactly what the LLM sees
     await log("system_prompt", { content: session.systemPromptContent });
@@ -373,12 +478,23 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
 
     for (let iteration = 1; iteration <= maxIterations; iteration++) {
       if (aborted) break;
+      const iterStart = Date.now();
       await log("iteration", { i: iteration, max: maxIterations });
 
       const iterationSpan = trace?.span({
         name: `iteration-${iteration}`,
         metadata: { iteration, maxIterations },
       });
+
+      // Refresh task plan from DB and update dynamic context
+      if (hasTasks) {
+        const freshTasks = (await db
+          .select()
+          .from(agentTasks)
+          .where(eq(agentTasks.sessionId, sessionId))
+          .orderBy(asc(agentTasks.taskOrder))) as AgentTask[];
+        memory.setDynamicContext(buildTaskPlanSection(freshTasks));
+      }
 
       // Check memory thresholds — compress raw messages if they're too large
       const compressionResult = await memory.maybeCompress(client, log, undefined, iterationSpan ?? undefined);
@@ -426,15 +542,33 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
         },
       });
 
-      const response = await client.chat.completions.create(
+      const llmCallOptions = {
+        signal: abortController.signal,
+        timeout: iterationTimeoutMs ?? 120_000,
+      };
+
+      const llmCall = client.chat.completions.create(
         {
           model,
           messages: llmMessages,
           tools: tools.length > 0 ? tools : undefined,
           tool_choice: tools.length > 0 ? "auto" : undefined,
         },
-        { signal: abortController.signal, timeout: 120_000 },
+        llmCallOptions,
       );
+
+      // If caller configured an explicit iteration timeout, race against it
+      const response = iterationTimeoutMs
+        ? await Promise.race([
+            llmCall,
+            new Promise<never>((_, reject) =>
+              setTimeout(
+                () => reject(new Error(`LLM call timed out after ${iterationTimeoutMs}ms`)),
+                iterationTimeoutMs,
+              ),
+            ),
+          ])
+        : await llmCall;
 
       // Track token usage
       if (response.usage) {
@@ -568,6 +702,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
         });
       }
 
+      await log("iteration_done", { i: iteration, exec_ms: Date.now() - iterStart });
       iterationSpan?.end();
     }
 
@@ -593,7 +728,14 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
           .set({ status: "completed", result: finalResponse })
           .where(eq(agentSessions.id, sessionId));
       }
-      await log("response", { message: finalResponse });
+      const outputWords = finalResponse.split(/\s+/).filter(Boolean).length;
+      await log("response", {
+        message: finalResponse,
+        outputWords,
+        outputChars: finalResponse.length,
+        totalInputTokens,
+        totalOutputTokens,
+      });
       trace?.update({
         output: { response: finalResponse },
         metadata: { status: "completed", totalInputTokens, totalOutputTokens },

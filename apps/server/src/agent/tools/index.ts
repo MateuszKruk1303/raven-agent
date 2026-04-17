@@ -1,5 +1,6 @@
 export type { BuiltinTool } from "./types";
 
+import agentNoteTool from "./agent-note";
 import buddyTool from "./buddy";
 import calculatorTool from "./calculator";
 import centralaQueryTool from "./centrala-query";
@@ -13,12 +14,17 @@ import fsWriteTool from "./fs-write";
 import httpRequestTool from "./http-request";
 import imageAnalyzeTool from "./image-analyze";
 import logAnalyzeTool from "./log-analyze";
+import operatorNotesClassifierTool from "./operator-notes-classifier";
 import pwdTool from "./pwd";
+import taskUpdateTool from "./task-update";
+import vmShellTool from "./vm-shell";
 import railwayApiTool from "./railway-api";
 import waitTool from "./wait";
 import webScrapeTool from "./web-scrape";
 
 const BUILTIN_TOOLS: Record<string, import("./types").BuiltinTool> = {
+  // Memory tools
+  agent_note: agentNoteTool,
   // General tools
   buddy: buddyTool,
   http_request: httpRequestTool,
@@ -39,6 +45,9 @@ const BUILTIN_TOOLS: Record<string, import("./types").BuiltinTool> = {
   fs_write: fsWriteTool,
   fs_manage: fsManageTool,
   log_analyze: logAnalyzeTool,
+  operator_notes_classifier: operatorNotesClassifierTool,
+  task_update: taskUpdateTool,
+  vm_shell: vmShellTool,
 };
 
 export function getBuiltinTool(id: string) {

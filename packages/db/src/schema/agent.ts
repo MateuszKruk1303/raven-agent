@@ -1,5 +1,9 @@
 import { relations } from "drizzle-orm";
-import { boolean, index, integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+
+// ── Task status and priority types ───────────────────────────────────────────
+export type TaskStatus = "pending" | "in_progress" | "done" | "blocked" | "skipped";
+export type TaskPriority = "critical" | "high" | "medium" | "low";
 
 export const systemPrompts = pgTable("system_prompts", {
   id: text("id").primaryKey(),
@@ -63,6 +67,10 @@ export const agentSessions = pgTable(
     messagesJson: jsonb("messages_json").$type<unknown[]>(),
     /** Compressed observations block from the Observational Memory system */
     observationsText: text("observations_text"),
+    /** Per-session LLM call timeout in ms (null = use default 120s) */
+    iterationTimeoutMs: integer("iteration_timeout_ms"),
+    /** JSON config for memory thresholds: { rawThreshold?, observationThreshold?, keepAfterCompression? } */
+    memoryConfigJson: text("memory_config_json"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()
@@ -70,6 +78,32 @@ export const agentSessions = pgTable(
       .notNull(),
   },
   (table) => [index("agent_sessions_status_idx").on(table.status)],
+);
+
+/**
+ * Structured task plan for a session.
+ * The agent works through tasks in order, using the task_update tool to track progress.
+ * Supports dependencies: a task is eligible when all its dependsOn tasks are done.
+ */
+export const agentTasks = pgTable(
+  "agent_tasks",
+  {
+    id: text("id").primaryKey(),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => agentSessions.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    description: text("description").notNull().default(""),
+    status: text("status").notNull().default("pending").$type<TaskStatus>(),
+    dependsOn: jsonb("depends_on").$type<string[]>().notNull().default([]),
+    priority: text("priority").notNull().default("medium").$type<TaskPriority>(),
+    result: text("result"),
+    taskOrder: integer("task_order").notNull().default(0),
+    startedAt: timestamp("started_at"),
+    completedAt: timestamp("completed_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [index("agent_tasks_session_idx").on(table.sessionId)],
 );
 
 export const agentLogs = pgTable(
@@ -92,9 +126,17 @@ export const systemPromptRelations = relations(systemPrompts, ({ many }) => ({
 
 export const agentSessionRelations = relations(agentSessions, ({ many, one }) => ({
   logs: many(agentLogs),
+  tasks: many(agentTasks),
   systemPrompt: one(systemPrompts, {
     fields: [agentSessions.systemPromptId],
     references: [systemPrompts.id],
+  }),
+}));
+
+export const agentTaskRelations = relations(agentTasks, ({ one }) => ({
+  session: one(agentSessions, {
+    fields: [agentTasks.sessionId],
+    references: [agentSessions.id],
   }),
 }));
 
@@ -104,3 +146,34 @@ export const agentLogRelations = relations(agentLogs, ({ one }) => ({
     references: [agentSessions.id],
   }),
 }));
+
+export type NoteImportance = "critical" | "high" | "medium" | "low";
+
+/**
+ * Persistent cross-session scratchpad for agents.
+ * Notes are keyed by (namespace, key) — upsert on conflict keeps the latest value.
+ * Namespace groups notes by task/topic (e.g. "firmware"); key is a short human label.
+ */
+export const agentNotes = pgTable(
+  "agent_notes",
+  {
+    id: text("id").primaryKey(),
+    /** Task/topic grouping, e.g. "firmware", "recon", "general" */
+    namespace: text("namespace").notNull(),
+    /** Short unique label within the namespace, e.g. "password", "failed_approach_1" */
+    key: text("key").notNull(),
+    /** The actual fact or observation */
+    content: text("content").notNull(),
+    /** Importance level for the agent to prioritise reading */
+    importance: text("importance").notNull().default("medium").$type<NoteImportance>(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("agent_notes_namespace_idx").on(table.namespace),
+    uniqueIndex("agent_notes_namespace_key_uniq").on(table.namespace, table.key),
+  ],
+);
