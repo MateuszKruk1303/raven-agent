@@ -1,18 +1,18 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { db } from "@raven-agent/db";
-import { agentLogs, agentSessions, agentTasks, mcpServers } from "@raven-agent/db/schema";
+import { agentLogs, agentNotes, agentSessions, agentTasks } from "@raven-agent/db/schema";
 import type { TaskPriority, TaskStatus } from "@raven-agent/db/schema";
-import { asc, eq, inArray } from "drizzle-orm";
+import { asc, eq, like } from "drizzle-orm";
 import type { EventEmitter } from "events";
 import OpenAI from "openai";
 import { getOrCreateEmitter, removeEmitter } from "./emitter.js";
 import { UserStopError } from "./errors.js";
+import { getHooks, unregisterHooks } from "./hooks.js";
+export { registerHooks } from "./hooks.js";
+export type { AgentHooks } from "./hooks.js";
 import { createMemoryManager, type MemoryManager } from "./memory/manager.js";
 import type { MemoryConfig } from "./memory/types.js";
 import { getBuiltinTool } from "./tools/index.js";
 import type { ToolContext } from "./tools/types.js";
-import { removeContext, updateContext } from "./context-store.js";
 import { createSessionLogger, type SessionLogger } from "./session-logger.js";
 import { createTrace, flushTrace } from "./langfuse-client.js";
 import { scoreSession } from "./evaluator.js";
@@ -214,6 +214,23 @@ function getEligibleTasks(tasks: AgentTask[]): AgentTask[] {
   );
 }
 
+function buildErrorNotesSection(notes: Array<{ namespace: string; key: string; content: string; importance: string }>): string {
+  if (notes.length === 0) return "";
+
+  const lines = [
+    "## LEARNED ERROR PATTERNS",
+    "These are documented errors from previous sessions. Avoid repeating them.",
+    "",
+  ];
+
+  for (const n of notes) {
+    const toolName = n.namespace.replace(/^errors:/, "");
+    lines.push(`• [${toolName}] ${n.key}: ${n.content}`);
+  }
+
+  return lines.join("\n");
+}
+
 /**
  * Sanitize messages before storing in PostgreSQL JSONB.
  * Strips null bytes and truncates oversized string fields that could cause
@@ -245,8 +262,6 @@ function sanitizeMessagesForStorage(
 export async function runAgent(sessionId: string, openrouterApiKey: string) {
   const emitter = getOrCreateEmitter(sessionId);
 
-  // File logger is created after we fetch the session (to include task/model in header).
-  // We use a placeholder that gets replaced once we have session data.
   let fileLogger: SessionLogger | null = null;
 
   const log = async (type: string, payload: Record<string, unknown>) => {
@@ -263,7 +278,6 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       // non-fatal
     }
     emitter.emit("log", { ...entry, timestamp: entry.timestamp.toISOString() });
-    // Stream to per-session log file (non-blocking)
     fileLogger?.write(type, payload);
   };
 
@@ -277,7 +291,6 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
     return;
   }
 
-  // Open the per-session log file (one file per session, streaming append)
   const model = session.model ?? "google/gemini-2.5-flash";
   fileLogger = createSessionLogger(sessionId, { task: session.task, model, createdAt: session.createdAt });
 
@@ -295,12 +308,13 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
   // Create Langfuse trace for this session (no-op if keys not configured)
   const trace = createTrace({
     sessionId,
-    name: "agent-session",
+    name: session.parentSessionId ? "sub-agent-session" : "agent-session",
     metadata: {
       task: session.task,
       model,
       maxIterations: session.maxIterations ?? DEFAULT_MAX_ITERATIONS,
       systemPromptId: session.systemPromptId,
+      ...(session.parentSessionId ? { parentSessionId: session.parentSessionId } : {}),
     },
     tags: [model],
   });
@@ -332,7 +346,6 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
     },
   });
 
-  const mcpClients: Client[] = [];
   // Hoisted so the finally block can save the latest state even on abort/error
   let memory: MemoryManager | null = null;
 
@@ -353,72 +366,20 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       }
     }
 
-    // MCP tools — convert MCP schema to OpenAI tool format
-    const enabledMcpIds = JSON.parse(session.enabledMcpServerIds) as string[];
-    if (enabledMcpIds.length > 0) {
-      const servers = await db
-        .select()
-        .from(mcpServers)
-        .where(inArray(mcpServers.id, enabledMcpIds));
-
-      for (const server of servers) {
-        if (!server.url) continue;
-        try {
-          const mcpClient = new Client({
-            name: "raven-agent",
-            version: "1.0.0",
-          });
-          const transport = new StreamableHTTPClientTransport(
-            new URL(server.url),
-          );
-          await mcpClient.connect(transport as never);
-          const { tools: mcpTools } = await mcpClient.listTools();
-
-          for (const t of mcpTools) {
-            const openAiTool: OpenAI.ChatCompletionTool = {
-              type: "function",
-              function: {
-                name: t.name,
-                description: t.description ?? "",
-                parameters: t.inputSchema as OpenAI.FunctionParameters,
-              },
-            };
-            tools.push(openAiTool);
-            const capturedClient = mcpClient;
-            toolHandlers.set(t.name, async (args, _context) => {
-              const result = await capturedClient.callTool({
-                name: t.name,
-                arguments: args,
-              });
-              const content = result.content as Array<{
-                type: string;
-                text?: string;
-              }>;
-              return content
-                .filter((c) => c.type === "text")
-                .map((c) => c.text ?? "")
-                .join("\n");
-            });
-          }
-
-          mcpClients.push(mcpClient);
-          await log("info", {
-            message: `Connected to MCP: ${server.name} (${mcpTools.length} tools)`,
-          });
-        } catch (err) {
-          await log("error", {
-            context: `MCP connect: ${server.name}`,
-            message: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-    }
-
     await log("info", {
       message: `Agent started — model: ${model}, tools: ${tools.length}, maxIterations: ${maxIterations}`,
       model,
       tools: tools.map((t) => t.function.name),
     });
+
+    // Load persistent error notes (from all sessions) to inject as learned patterns
+    const agentNoteEnabled = enabledToolIds.includes("agent_note");
+    const errorNotes = agentNoteEnabled
+      ? await db
+          .select()
+          .from(agentNotes)
+          .where(like(agentNotes.namespace, "errors:%"))
+      : [];
 
     // Build memory manager from persisted state (or fresh for new sessions)
     const storedMessages =
@@ -459,7 +420,11 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       }
 
       // Inject initial task plan into memory dynamic context
-      memory.setDynamicContext(buildTaskPlanSection(sessionTasks));
+      const taskSection = buildTaskPlanSection(sessionTasks);
+      const errorSection = buildErrorNotesSection(errorNotes);
+      memory.setDynamicContext([taskSection, errorSection].filter(Boolean).join("\n\n"));
+    } else if (errorNotes.length > 0) {
+      memory.setDynamicContext(buildErrorNotesSection(errorNotes));
     }
 
     // Log the full system prompt so the file reflects exactly what the LLM sees
@@ -475,6 +440,17 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
     }
 
     let finalResponse = "";
+    let toolCallCount = 0;
+    let errorCount = 0;
+    let learningNudgeSent = false;
+    const toolCallHistory: Array<{
+      name: string;
+      args: Record<string, unknown>;
+      result: string;
+      isError: boolean;
+    }> = [];
+
+    const hooks = getHooks(sessionId);
 
     for (let iteration = 1; iteration <= maxIterations; iteration++) {
       if (aborted) break;
@@ -493,7 +469,9 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
           .from(agentTasks)
           .where(eq(agentTasks.sessionId, sessionId))
           .orderBy(asc(agentTasks.taskOrder))) as AgentTask[];
-        memory.setDynamicContext(buildTaskPlanSection(freshTasks));
+        const taskSection = buildTaskPlanSection(freshTasks);
+        const errorSection = buildErrorNotesSection(errorNotes);
+        memory.setDynamicContext([taskSection, errorSection].filter(Boolean).join("\n\n"));
       }
 
       // Check memory thresholds — compress raw messages if they're too large
@@ -511,26 +489,12 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
 
       const llmMessages = memory.buildLlmMessages();
 
-      // Snapshot the messages being sent to the LLM (truncate long content for UI)
       const snapshotMessages = llmMessages.map((msg) => {
         const content = (msg as { content?: unknown }).content;
         if (typeof content === "string" && content.length > 3000) {
           return { ...msg, content: content.slice(0, 3000) + "…[truncated]" };
         }
         return msg;
-      });
-      updateContext(sessionId, iteration, snapshotMessages);
-      emitter.emit("log", {
-        id: crypto.randomUUID(),
-        sessionId,
-        type: "context_snapshot",
-        payload: {
-          iteration,
-          messageCount: llmMessages.length,
-          messages: snapshotMessages,
-          memoryTokens: memory.getTokenCounts(),
-        },
-        timestamp: new Date().toISOString(),
       });
 
       const generation = iterationSpan?.generation({
@@ -632,6 +596,40 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
         choice.finish_reason === "stop" ||
         !assistantMessage.tool_calls?.length
       ) {
+        // ── Built-in learning nudge ──────────────────────────────────────────
+        // If errors occurred and agent_note is available, nudge the agent once
+        // to document recurring errors before finishing.
+        if (!learningNudgeSent && errorCount > 0 && agentNoteEnabled) {
+          learningNudgeSent = true;
+          const nudge =
+            `[System: You encountered ${errorCount} error(s) this session. ` +
+            `Before finishing, consider saving any recurring or non-obvious errors using ` +
+            `agent_note (namespace="errors:<toolName>", key="<brief_label>", importance="high") ` +
+            `so future sessions can avoid them. If all errors were trivial or already documented, ` +
+            `you may skip this step.]`;
+          memory.addMessage({ role: "user", content: nudge });
+          await log("hook_learning_nudge", { errorCount });
+          iterationSpan?.end();
+          continue;
+        }
+
+        // ── beforeFinish hook (guardian pattern) ────────────────────────────
+        if (hooks?.beforeFinish) {
+          const guardianMessage = await hooks.beforeFinish({
+            finalResponse,
+            iteration,
+            totalToolCalls: toolCallCount,
+            totalErrors: errorCount,
+            toolCallHistory,
+          });
+          if (guardianMessage) {
+            memory.addMessage({ role: "user", content: guardianMessage });
+            await log("hook_before_finish", { message: guardianMessage });
+            iterationSpan?.end();
+            continue;
+          }
+        }
+
         iterationSpan?.end({ output: { response: finalResponse } });
         break;
       }
@@ -643,6 +641,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
 
         let result: string;
         let args: Record<string, unknown> = {};
+        let isToolError = false;
 
         try {
           args = JSON.parse(toolCall.function.arguments) as Record<
@@ -650,6 +649,12 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
             unknown
           >;
           await log("tool_call", { name: toolCall.function.name, args });
+          toolCallCount++;
+
+          // ── onToolCallStart hook ───────────────────────────────────────────
+          if (hooks?.onToolCallStart) {
+            await hooks.onToolCallStart({ toolName: toolCall.function.name, args });
+          }
 
           const handler = toolHandlers.get(toolCall.function.name);
           if (!handler)
@@ -663,7 +668,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
           result = await executeToolWithRetry(
             handler,
             args,
-            { sessionId, log, signal: abortController.signal },
+            { sessionId, log, signal: abortController.signal, openrouterApiKey },
             toolCall.function.name,
             log,
             emitter,
@@ -682,11 +687,34 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
             abortController.abort();
             break;
           }
+          isToolError = true;
+          errorCount++;
           result = `Error: ${err instanceof Error ? err.message : String(err)}`;
           await log("error", {
             context: toolCall.function.name,
             message: result,
           });
+
+          // Append error-learning hint so the agent knows it can document this
+          if (agentNoteEnabled) {
+            result +=
+              `\n\n[Hint: If this error is likely to recur, document it: ` +
+              `agent_note write namespace="errors:${toolCall.function.name}" ` +
+              `key="<brief_label>" importance="high" — so future sessions avoid repeating it.]`;
+          }
+
+          // ── onToolCallFinish hook (error path) ─────────────────────────────
+          if (hooks?.onToolCallFinish) {
+            await hooks.onToolCallFinish({
+              toolName: toolCall.function.name,
+              args,
+              result,
+              isError: true,
+            });
+          }
+
+          toolCallHistory.push({ name: toolCall.function.name, args, result, isError: true });
+
           memory.addMessage({
             role: "tool",
             tool_call_id: toolCall.id,
@@ -694,6 +722,18 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
           });
           continue;
         }
+
+        // ── onToolCallFinish hook (success path) ────────────────────────────
+        if (hooks?.onToolCallFinish) {
+          await hooks.onToolCallFinish({
+            toolName: toolCall.function.name,
+            args,
+            result,
+            isError: false,
+          });
+        }
+
+        toolCallHistory.push({ name: toolCall.function.name, args, result, isError: isToolError });
 
         memory.addMessage({
           role: "tool",
@@ -768,17 +808,13 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       await log("info", { message: "Agent stopped by user" }).catch(() => {});
       trace?.update({ metadata: { status: "stopped" } });
     }
-    for (const c of mcpClients) {
-      await c.close().catch(() => {});
-    }
     await fileLogger?.close().catch(() => {});
     // Flush Langfuse events for this session before cleanup
     await flushTrace(sessionId).catch(() => {});
     // Attach rule-based eval scores to the trace (no-op if LANGFUSE_EVALS_ENABLED is not set)
     await scoreSession(sessionId).catch(() => {});
+    unregisterHooks(sessionId);
     emitter.emit("done", {});
     setTimeout(() => removeEmitter(sessionId), 5000);
-    // Keep context snapshot available for 10 min after session ends
-    setTimeout(() => removeContext(sessionId), 600_000);
   }
 }

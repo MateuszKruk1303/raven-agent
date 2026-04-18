@@ -15,6 +15,27 @@
       "when": 1776372416473,
       "tag": "0001_agent_notes",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1776600000000,
+      "tag": "0002_schedules_primary",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1745000000000,
+      "tag": "0003_drop_mcp",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1745100000000,
+      "tag": "0004_sub_agents",
+      "breakpoints": true
     }
   ]
 }

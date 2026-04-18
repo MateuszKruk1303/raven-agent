@@ -49,7 +49,6 @@ type FormValues = {
   useCustomModel: boolean;
   maxIterations: number;
   selectedTools: string[];
-  selectedMcp: string[];
 };
 
 type Prefs = Pick<FormValues, "model" | "customModel" | "useCustomModel" | "customPrompt" | "systemPromptMode" | "selectedPromptId">;
@@ -83,7 +82,6 @@ const DEFAULTS: FormValues = {
   useCustomModel: false,
   maxIterations: 30,
   selectedTools: [],
-  selectedMcp: [],
 };
 
 export default function AgentPage() {
@@ -143,13 +141,11 @@ export default function AgentPage() {
   const customModel = values.customModel ?? "";
   const useCustomModel = values.useCustomModel ?? false;
   const selectedTools = values.selectedTools ?? [];
-  const selectedMcp = values.selectedMcp ?? [];
   const task = values.task ?? "";
   const maxIterations = values.maxIterations ?? 30;
 
   const { data: prompts = [] } = useQuery(trpc.systemPrompts.list.queryOptions());
   const { data: tools = [] } = useQuery(trpc.tools.list.queryOptions());
-  const { data: mcpServers = [] } = useQuery(trpc.mcpServers.list.queryOptions());
   const { data: sessions = [] } = useQuery(trpc.sessions.list.queryOptions());
 
   const seedMutation = useMutation(trpc.tools.seed.mutationOptions());
@@ -188,7 +184,6 @@ export default function AgentPage() {
         model: effectiveModel,
         maxIterations: Math.max(1, Math.min(500, maxIterations)),
         enabledToolIds: selectedTools,
-        enabledMcpServerIds: selectedMcp,
       });
 
       await fetch(`${env.NEXT_PUBLIC_SERVER_URL}/agent/execute`, {
@@ -211,16 +206,8 @@ export default function AgentPage() {
     setValue("selectedTools", next);
   };
 
-  const toggleMcp = (id: string) => {
-    const next = selectedMcp.includes(id)
-      ? selectedMcp.filter((m) => m !== id)
-      : [...selectedMcp, id];
-    setValue("selectedMcp", next);
-  };
-
   const handleReuseConfig = (s: (typeof sessions)[number]) => {
     const toolIds = JSON.parse(s.enabledToolIds) as string[];
-    const mcpIds = JSON.parse(s.enabledMcpServerIds) as string[];
 
     const isPreset = OPENROUTER_MODELS.some((m) => m.id === s.model);
     setValue("useCustomModel", !isPreset);
@@ -232,7 +219,6 @@ export default function AgentPage() {
     setValue("task", s.task);
     setValue("maxIterations", s.maxIterations ?? 30);
     setValue("selectedTools", toolIds);
-    setValue("selectedMcp", mcpIds);
 
     toast.success("Config loaded from session");
   };
@@ -465,38 +451,6 @@ export default function AgentPage() {
               </div>
             )}
           </div>
-
-          {/* MCP Servers */}
-          {mcpServers.length > 0 && (
-            <div className="space-y-2">
-              <Label className="text-xs font-medium">
-                MCP Servers{" "}
-                <span className="font-normal text-muted-foreground">
-                  ({selectedMcp.length} selected)
-                </span>
-              </Label>
-              <div className="grid grid-cols-2 gap-1.5">
-                {mcpServers.map((server) => (
-                  <label
-                    key={server.id}
-                    className="flex items-start gap-2 p-2 border border-border hover:bg-muted/30 cursor-pointer transition-colors"
-                  >
-                    <Checkbox
-                      checked={selectedMcp.includes(server.id)}
-                      onCheckedChange={() => toggleMcp(server.id)}
-                      className="mt-0.5"
-                    />
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium truncate">{server.name}</div>
-                      <div className="text-[10px] text-muted-foreground truncate">
-                        {server.url ?? server.command ?? "—"}
-                      </div>
-                    </div>
-                  </label>
-                ))}
-              </div>
-            </div>
-          )}
 
           <Button
             onClick={onSubmit}

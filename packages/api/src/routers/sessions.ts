@@ -42,7 +42,6 @@ export const sessionsRouter = router({
         model: z.string().min(1).default("anthropic/claude-sonnet-4-6"),
         maxIterations: z.number().int().min(1).max(500).default(30),
         enabledToolIds: z.array(z.string()).default([]),
-        enabledMcpServerIds: z.array(z.string()).default([]),
         /** LLM call timeout per iteration in ms (null = default 120s) */
         iterationTimeoutMs: z.number().int().min(5_000).max(600_000).nullable().optional(),
         /** Memory compression thresholds override */
@@ -81,7 +80,6 @@ export const sessionsRouter = router({
           maxIterations: input.maxIterations,
           status: "pending",
           enabledToolIds: JSON.stringify(input.enabledToolIds),
-          enabledMcpServerIds: JSON.stringify(input.enabledMcpServerIds),
           iterationTimeoutMs: input.iterationTimeoutMs ?? null,
           memoryConfigJson: input.memoryConfig ? JSON.stringify(input.memoryConfig) : null,
         })

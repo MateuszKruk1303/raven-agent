@@ -21,25 +21,6 @@ interface LogEntry {
   timestamp: string;
 }
 
-interface ContextMessage {
-  role: string;
-  content?: string | null;
-  tool_calls?: Array<{
-    id: string;
-    type: string;
-    function: { name: string; arguments: string };
-  }>;
-  tool_call_id?: string;
-  name?: string;
-}
-
-interface ContextSnapshot {
-  iteration: number;
-  messageCount: number;
-  messages: ContextMessage[];
-  updatedAt?: string;
-}
-
 interface TokenStats {
   totalInput: number;
   totalOutput: number;
@@ -402,83 +383,6 @@ function LogLine({ log }: { log: LogEntry }) {
   );
 }
 
-const ROLE_STYLES: Record<string, { border: string; badge: string; label: string }> = {
-  system:    { border: "border-yellow-500/30",  badge: "bg-yellow-500/20 text-yellow-400",  label: "system"    },
-  user:      { border: "border-blue-500/30",    badge: "bg-blue-500/20 text-blue-400",      label: "user"      },
-  assistant: { border: "border-green-500/30",   badge: "bg-green-500/20 text-green-400",    label: "assistant" },
-  tool:      { border: "border-purple-500/30",  badge: "bg-purple-500/20 text-purple-400",  label: "tool"      },
-};
-
-function MessageCard({ msg, index }: { msg: ContextMessage; index: number }) {
-  const [expanded, setExpanded] = useState(false);
-  const style = ROLE_STYLES[msg.role] ?? { border: "border-border", badge: "bg-muted text-muted-foreground", label: msg.role };
-  const content = msg.content ?? "";
-  const MAX_PREVIEW = 600;
-  const isLong = content.length > MAX_PREVIEW;
-  const displayContent = isLong && !expanded ? content.slice(0, MAX_PREVIEW) + "…" : content;
-
-  return (
-    <div className={`border rounded-none ${style.border} bg-background`}>
-      {/* Header */}
-      <div className="flex items-center gap-2 px-3 py-1.5 border-b border-inherit">
-        <span className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${style.badge}`}>
-          {style.label}
-        </span>
-        <span className="text-[10px] text-muted-foreground opacity-50 font-mono">#{index + 1}</span>
-        {msg.name && (
-          <span className="text-[10px] font-mono text-muted-foreground">{msg.name}</span>
-        )}
-        {msg.tool_call_id && (
-          <span className="text-[10px] font-mono text-muted-foreground opacity-60 truncate max-w-[160px]">
-            id: {msg.tool_call_id}
-          </span>
-        )}
-      </div>
-
-      {/* Content */}
-      {content && (
-        <div className="px-3 py-2">
-          <pre className="text-[11px] font-mono whitespace-pre-wrap break-words text-foreground/80 leading-relaxed">
-            {displayContent}
-          </pre>
-          {isLong && (
-            <button
-              onClick={() => setExpanded(!expanded)}
-              className="text-[10px] text-primary hover:underline mt-1"
-            >
-              {expanded ? "Show less" : `Show ${content.length - MAX_PREVIEW} more chars`}
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Tool calls */}
-      {msg.tool_calls && msg.tool_calls.length > 0 && (
-        <div className="px-3 pb-2 space-y-1">
-          {msg.tool_calls.map((tc) => (
-            <div key={tc.id} className="bg-purple-500/10 border border-purple-500/20 rounded px-2 py-1.5">
-              <div className="flex items-center gap-2 mb-1">
-                <span className="text-[10px] font-semibold text-purple-400">{tc.function?.name}</span>
-                <span className="text-[10px] font-mono text-muted-foreground opacity-50 truncate">
-                  {tc.id}
-                </span>
-              </div>
-              <pre className="text-[10px] font-mono text-purple-300/70 whitespace-pre-wrap break-words">
-                {tc.function?.arguments?.slice(0, 500)}
-                {(tc.function?.arguments?.length ?? 0) > 500 && "…"}
-              </pre>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {!content && !msg.tool_calls?.length && (
-        <p className="px-3 py-2 text-[10px] text-muted-foreground italic">(empty)</p>
-      )}
-    </div>
-  );
-}
-
 const statusVariant = {
   pending: "secondary",
   running: "warning",
@@ -494,12 +398,11 @@ export default function SessionPage() {
   const [streaming, setStreaming] = useState(false);
   const [done, setDone] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [activeTab, setActiveTab] = useState<"logs" | "context" | "metrics" | "logfile">("logs");
+  const [activeTab, setActiveTab] = useState<"logs" | "metrics" | "logfile">("logs");
   const [reconnectKey, setReconnectKey] = useState(0);
   const [continueInput, setContinueInput] = useState("");
   const [continuing, setContinuing] = useState(false);
   const [tokenStats, setTokenStats] = useState<TokenStats>({ totalInput: 0, totalOutput: 0, totalCostUsd: null });
-  const [context, setContext] = useState<ContextSnapshot | null>(null);
   const [pendingAction, setPendingAction] = useState<{
     toolName: string;
     error: string;
@@ -520,18 +423,6 @@ export default function SessionPage() {
   );
 
   const createSession = useMutation(trpc.sessions.create.mutationOptions());
-
-  // Fetch current context snapshot on load (in-memory store, survives 10 min after session ends)
-  useEffect(() => {
-    fetch(`${env.NEXT_PUBLIC_SERVER_URL}/agent/context/${sessionId}`)
-      .then((r) => r.json())
-      .then((data: ContextSnapshot & { found: boolean }) => {
-        if (data.found && data.messages?.length > 0) {
-          setContext(data);
-        }
-      })
-      .catch(() => {});
-  }, [sessionId]);
 
   const handleStop = async () => {
     setStopping(true);
@@ -570,7 +461,6 @@ export default function SessionPage() {
         task: session.task,
         model: session.model,
         enabledToolIds: JSON.parse(session.enabledToolIds) as string[],
-        enabledMcpServerIds: JSON.parse(session.enabledMcpServerIds) as string[],
       });
       await fetch(`${env.NEXT_PUBLIC_SERVER_URL}/agent/execute`, {
         method: "POST",
@@ -679,17 +569,6 @@ export default function SessionPage() {
           setPendingBuddy(null);
           evtSource.close();
           refetchSession();
-          return;
-        }
-
-        // context_snapshot — update context viewer, don't add to log list
-        if (data.type === "context_snapshot") {
-          const p = data.payload as unknown as ContextSnapshot;
-          setContext({
-            iteration: Number(p.iteration ?? 0),
-            messageCount: Number(p.messageCount ?? 0),
-            messages: (p.messages ?? []) as ContextMessage[],
-          });
           return;
         }
 
@@ -827,23 +706,6 @@ export default function SessionPage() {
           }`}
         >
           Logs
-        </button>
-        <button
-          onClick={() => setActiveTab("context")}
-          className={`px-4 py-2 text-xs font-medium border-b-2 transition-colors ${
-            activeTab === "context"
-              ? "border-primary text-foreground"
-              : "border-transparent text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          <span className="flex items-center gap-1.5">
-            Context
-            {context && (
-              <span className="text-[9px] bg-muted text-muted-foreground px-1 py-0.5 rounded">
-                {context.messageCount}
-              </span>
-            )}
-          </span>
         </button>
         <button
           onClick={() => setActiveTab("metrics")}
@@ -1043,48 +905,6 @@ export default function SessionPage() {
         />
       )}
 
-      {/* Context tab */}
-      {activeTab === "context" && (
-        <div className="flex-1 overflow-y-auto bg-background">
-          {!context || context.messages.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full text-muted-foreground gap-2">
-              <p className="text-sm">No context snapshot available</p>
-              <p className="text-xs opacity-60">
-                {status === "running"
-                  ? "Waiting for the first LLM call…"
-                  : "Context is captured live during agent runs"}
-              </p>
-            </div>
-          ) : (
-            <>
-              {/* Context summary bar */}
-              <div className="sticky top-0 z-10 bg-background/95 backdrop-blur border-b border-border px-4 py-2 flex items-center gap-4">
-                <span className="text-[10px] font-semibold text-muted-foreground uppercase">
-                  Iteration {context.iteration}
-                </span>
-                <span className="text-[10px] text-muted-foreground">
-                  {context.messageCount} messages
-                </span>
-                {context.updatedAt && (
-                  <span className="text-[10px] text-muted-foreground opacity-50">
-                    snapshot at {new Date(context.updatedAt).toLocaleTimeString("en", { hour12: false })}
-                  </span>
-                )}
-                {status === "running" && (
-                  <span className="text-[10px] text-primary animate-pulse ml-auto">● live</span>
-                )}
-              </div>
-
-              {/* Message list */}
-              <div className="p-4 space-y-2 max-w-4xl">
-                {context.messages.map((msg, i) => (
-                  <MessageCard key={i} msg={msg} index={i} />
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-      )}
     </div>
   );
 }

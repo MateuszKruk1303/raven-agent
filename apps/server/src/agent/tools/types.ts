@@ -4,6 +4,7 @@ export interface ToolContext {
   sessionId: string;
   log: (type: string, payload: Record<string, unknown>) => Promise<void>;
   signal: AbortSignal;
+  openrouterApiKey: string;
 }
 
 export interface BuiltinTool {

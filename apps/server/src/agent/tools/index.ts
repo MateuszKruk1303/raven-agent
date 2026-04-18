@@ -2,6 +2,7 @@ export type { BuiltinTool } from "./types";
 
 import agentNoteTool from "./agent-note";
 import buddyTool from "./buddy";
+import requestConfirmationTool from "./request-confirmation";
 import calculatorTool from "./calculator";
 import centralaQueryTool from "./centrala-query";
 import electricityBoardTool from "./electricity-board";
@@ -19,12 +20,18 @@ import pwdTool from "./pwd";
 import taskUpdateTool from "./task-update";
 import vmShellTool from "./vm-shell";
 import railwayApiTool from "./railway-api";
+import reactorRobotTool from "./reactor-robot";
 import waitTool from "./wait";
 import webScrapeTool from "./web-scrape";
+import delegateToAgentTool from "./delegate-to-agent";
+import { BROWSER_TOOLS } from "../agents/browser/tools";
 
 const BUILTIN_TOOLS: Record<string, import("./types").BuiltinTool> = {
   // Memory tools
   agent_note: agentNoteTool,
+  // Control tools
+  request_confirmation: requestConfirmationTool,
+  delegate_to_agent: delegateToAgentTool,
   // General tools
   buddy: buddyTool,
   http_request: httpRequestTool,
@@ -36,6 +43,7 @@ const BUILTIN_TOOLS: Record<string, import("./types").BuiltinTool> = {
   electricity_board: electricityBoardTool,
   centrala_query: centralaQueryTool,
   railway_api: railwayApiTool,
+  reactor_robot: reactorRobotTool,
   wait: waitTool,
   // Filesystem tools (require FS_ROOT env var)
   pwd: pwdTool,
@@ -48,6 +56,8 @@ const BUILTIN_TOOLS: Record<string, import("./types").BuiltinTool> = {
   operator_notes_classifier: operatorNotesClassifierTool,
   task_update: taskUpdateTool,
   vm_shell: vmShellTool,
+  // Browser tools (used by browser sub-agent)
+  ...Object.fromEntries(BROWSER_TOOLS.map((t) => [t.id, t])),
 };
 
 export function getBuiltinTool(id: string) {

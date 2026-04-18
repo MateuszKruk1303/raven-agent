@@ -15,16 +15,8 @@ import { logger } from "hono/logger";
 import { streamSSE } from "hono/streaming";
 import { runAgent } from "./agent/runner.js";
 import { getOrCreateEmitter } from "./agent/emitter.js";
-import { getContext } from "./agent/context-store.js";
+import { startScheduler, stopScheduler } from "./agent/scheduler.js";
 import { findLogFile } from "./agent/session-logger.js";
-import {
-  spawnMcp,
-  killMcp,
-  getLiveStatuses,
-  killAll,
-  isMcpRunning,
-  getLastOutput,
-} from "./mcpManager.js";
 
 const app = new Hono();
 
@@ -199,6 +191,33 @@ app.post("/agent/buddy/:sessionId", async (c) => {
   return c.json({ ok: true });
 });
 
+// ── Human-in-the-loop confirmation endpoint ──────────────────────────────────
+
+app.post("/agent/confirm/:sessionId", async (c) => {
+  const sessionId = c.req.param("sessionId");
+  const body = await c.req.json<{ approved: boolean; message?: string }>();
+  const { approved, message } = body;
+
+  if (typeof approved !== "boolean") {
+    return c.json({ error: "approved (boolean) is required" }, 400);
+  }
+
+  const [session] = await db
+    .select({ status: agentSessions.status })
+    .from(agentSessions)
+    .where(eq(agentSessions.id, sessionId));
+
+  if (!session) return c.json({ error: "Session not found" }, 404);
+  if (session.status !== "awaiting_confirmation") {
+    return c.json({ error: "Session is not awaiting confirmation" }, 409);
+  }
+
+  const emitter = getOrCreateEmitter(sessionId);
+  emitter.emit("confirmation_response", { approved, message: message?.trim() });
+
+  return c.json({ ok: true });
+});
+
 // ── Agent continue endpoint (user sends follow-up message) ───────────────────
 
 app.post("/agent/continue/:sessionId", async (c) => {
@@ -282,178 +301,73 @@ app.post("/agent/stop/:sessionId", async (c) => {
   return c.json({ ok: true });
 });
 
-// ── Local MCP process management ─────────────────────────────────────────────
-
-app.post("/mcp/spawn", async (c) => {
-  let body: { serverId: string; appName: string; port: number; envVars?: Record<string, string> };
-  try {
-    body = await c.req.json();
-  } catch {
-    return c.json({ error: "Invalid JSON body" }, 400);
-  }
-
-  const { serverId, appName, port, envVars } = body;
-  if (!serverId || !appName || !port) return c.json({ error: "serverId, appName and port required" }, 400);
-
-  try {
-    spawnMcp({ serverId, appName, port, env: envVars });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error(`[mcp/spawn] ${message}`);
-    return c.json({ error: message }, 409);
-  }
-
-  // Wait for the process to bind its port, then verify it's still alive
-  await new Promise((r) => setTimeout(r, 1500));
-
-  if (!isMcpRunning(serverId)) {
-    const output = getLastOutput(serverId);
-    const detail = output.length > 0 ? `\n${output.join('\n')}` : '';
-    return c.json(
-      { error: `MCP process exited immediately after launch.${detail}` },
-      500,
-    );
-  }
-
-  return c.json({ ok: true });
-});
-
-app.post("/mcp/stop", async (c) => {
-  const body = await c.req.json<{ serverId: string }>();
-  const { serverId } = body;
-  if (!serverId) return c.json({ error: "serverId required" }, 400);
-  killMcp(serverId);
-  return c.json({ ok: true });
-});
-
-app.post("/mcp/live-status", async (c) => {
-  const body = await c.req.json<{ serverIds: string[] }>();
-  const { serverIds = [] } = body;
-  return c.json(getLiveStatuses(serverIds));
-});
-
 // ── Log file endpoints ───────────────────────────────────────────────────────
 
-// Regex that matches the start of a log entry line:
-// e.g. "2026-04-14T19:41:11.752Z  [tool_call]  name=fs_read"
 const LOG_ENTRY_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z\s{2}\[(\w+)\]/;
 
-/** Read file lines synchronously — fine for files up to a few MB. */
 function readAllLines(filePath: string): string[] {
-  const content = readFileSync(filePath, "utf8");
-  return content.split("\n");
+  return readFileSync(filePath, "utf8").split("\n");
 }
 
-/** Count occurrences of each log type from all entry-header lines. */
 function computeTypeCounts(lines: string[]): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const line of lines) {
     const m = LOG_ENTRY_RE.exec(line);
-    if (m?.[1]) {
-      counts[m[1]] = (counts[m[1]] ?? 0) + 1;
-    }
+    if (m?.[1]) counts[m[1]] = (counts[m[1]] ?? 0) + 1;
   }
   return counts;
 }
 
-/** File metadata + type distribution (single pass). */
 app.get("/agent/logs/file/:sessionId", (c) => {
-  const sessionId = c.req.param("sessionId");
-  const filePath = findLogFile(sessionId);
-
+  const filePath = findLogFile(c.req.param("sessionId"));
   if (!filePath) return c.json({ found: false });
-
   try {
     const stat = statSync(filePath);
     const lines = readAllLines(filePath);
-    const typeCounts = computeTypeCounts(lines);
-
-    return c.json({
-      found: true,
-      fileName: basename(filePath),
-      sizeBytes: stat.size,
-      totalLines: lines.length,
-      modifiedAt: stat.mtime.toISOString(),
-      typeCounts,
-    });
-  } catch {
-    return c.json({ found: false });
-  }
+    return c.json({ found: true, fileName: basename(filePath), sizeBytes: stat.size, totalLines: lines.length, modifiedAt: stat.mtime.toISOString(), typeCounts: computeTypeCounts(lines) });
+  } catch { return c.json({ found: false }); }
 });
 
-/** Paginated lines — ?from=0&count=200 */
 app.get("/agent/logs/file/:sessionId/lines", (c) => {
-  const sessionId = c.req.param("sessionId");
   const from  = Math.max(0, parseInt(c.req.query("from")  ?? "0", 10));
   const count = Math.min(500, Math.max(1, parseInt(c.req.query("count") ?? "200", 10)));
-
-  const filePath = findLogFile(sessionId);
+  const filePath = findLogFile(c.req.param("sessionId"));
   if (!filePath) return c.json({ found: false, lines: [], from, count });
-
   try {
     const all = readAllLines(filePath);
     const slice = all.slice(from, from + count);
     return c.json({ found: true, lines: slice, from, count: slice.length, totalLines: all.length });
-  } catch {
-    return c.json({ found: false, lines: [], from, count });
-  }
+  } catch { return c.json({ found: false, lines: [], from, count }); }
 });
 
-/** Full-text search — ?q=...&max=100 */
 app.get("/agent/logs/file/:sessionId/search", (c) => {
-  const sessionId = c.req.param("sessionId");
   const q   = (c.req.query("q") ?? "").trim();
   const max = Math.min(200, Math.max(1, parseInt(c.req.query("max") ?? "100", 10)));
-
   if (!q) return c.json({ found: true, results: [], total: 0 });
-
-  const filePath = findLogFile(sessionId);
+  const filePath = findLogFile(c.req.param("sessionId"));
   if (!filePath) return c.json({ found: false, results: [], total: 0 });
-
   try {
-    const all  = readAllLines(filePath);
+    const all = readAllLines(filePath);
     const lower = q.toLowerCase();
     const results: Array<{ lineNo: number; line: string }> = [];
-
     for (let i = 0; i < all.length; i++) {
       if (all[i]!.toLowerCase().includes(lower)) {
         results.push({ lineNo: i + 1, line: all[i]! });
         if (results.length >= max) break;
       }
     }
-
     return c.json({ found: true, results, total: results.length, capped: results.length >= max });
-  } catch {
-    return c.json({ found: false, results: [], total: 0 });
-  }
+  } catch { return c.json({ found: false, results: [], total: 0 }); }
 });
 
-/** Download raw log file. */
 app.get("/agent/logs/file/:sessionId/download", (c) => {
-  const sessionId = c.req.param("sessionId");
-  const filePath = findLogFile(sessionId);
+  const filePath = findLogFile(c.req.param("sessionId"));
   if (!filePath) return c.json({ error: "Log file not found" }, 404);
-
   try {
-    const content = readFileSync(filePath, "utf8");
-    return new Response(content, {
-      headers: {
-        "Content-Type": "text/plain; charset=utf-8",
-        "Content-Disposition": `attachment; filename="${basename(filePath)}"`,
-      },
+    return new Response(readFileSync(filePath, "utf8"), {
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Content-Disposition": `attachment; filename="${basename(filePath)}"` },
     });
-  } catch {
-    return c.json({ error: "Failed to read log file" }, 500);
-  }
-});
-
-// ── Context snapshot endpoint ────────────────────────────────────────────────
-
-app.get("/agent/context/:sessionId", (c) => {
-  const sessionId = c.req.param("sessionId");
-  const ctx = getContext(sessionId);
-  if (!ctx) return c.json({ found: false, messages: [], messageCount: 0, iteration: 0 });
-  return c.json({ found: true, ...ctx });
+  } catch { return c.json({ error: "Failed to read log file" }, 500); }
 });
 
 // ── Builtin tools list (for frontend seeding) ────────────────────────────────
@@ -487,9 +401,13 @@ app.get("/", (c) => {
   return c.text("OK");
 });
 
-process.on("exit", killAll);
-process.on("SIGINT", () => { killAll(); process.exit(0); });
-process.on("SIGTERM", () => { killAll(); process.exit(0); });
+// ── Heartbeat scheduler ──────────────────────────────────────────────────────
+
+startScheduler(env.OPENROUTER_API_KEY);
+
+process.on("exit", () => { stopScheduler(); });
+process.on("SIGINT", () => { stopScheduler(); process.exit(0); });
+process.on("SIGTERM", () => { stopScheduler(); process.exit(0); });
 
 export default {
   port: Number(process.env.PORT) || 3000,

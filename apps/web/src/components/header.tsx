@@ -10,7 +10,6 @@ const links = [
   { to: "/agent", label: "Agent" },
   { to: "/prompts", label: "Prompts" },
   { to: "/tools", label: "Tools" },
-  { to: "/mcp", label: "MCP" },
 ] as const;
 
 export default function Header() {

@@ -1,6 +1,8 @@
 import { relations } from "drizzle-orm";
 import { boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 
+export type ScheduleMode = "create" | "resume";
+
 // ── Task status and priority types ───────────────────────────────────────────
 export type TaskStatus = "pending" | "in_progress" | "done" | "blocked" | "skipped";
 export type TaskPriority = "critical" | "high" | "medium" | "low";
@@ -31,24 +33,6 @@ export const tools = pgTable("tools", {
     .notNull(),
 });
 
-export const mcpServers = pgTable("mcp_servers", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  description: text("description"),
-  url: text("url"),
-  command: text("command"),
-  type: text("type").notNull().default("sse"),
-  port: integer("port"),
-  isEnabled: boolean("is_enabled").notNull().default(false),
-  /** Environment variables for locally-spawned servers (type = "local") */
-  envVars: jsonb("env_vars").$type<Record<string, string>>().notNull().default({}),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-  updatedAt: timestamp("updated_at")
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
-});
-
 export const agentSessions = pgTable(
   "agent_sessions",
   {
@@ -63,7 +47,6 @@ export const agentSessions = pgTable(
     model: text("model").notNull().default("anthropic/claude-sonnet-4-6"),
     maxIterations: integer("max_iterations").notNull().default(30),
     enabledToolIds: text("enabled_tool_ids").notNull().default("[]"),
-    enabledMcpServerIds: text("enabled_mcp_server_ids").notNull().default("[]"),
     messagesJson: jsonb("messages_json").$type<unknown[]>(),
     /** Compressed observations block from the Observational Memory system */
     observationsText: text("observations_text"),
@@ -71,6 +54,10 @@ export const agentSessions = pgTable(
     iterationTimeoutMs: integer("iteration_timeout_ms"),
     /** JSON config for memory thresholds: { rawThreshold?, observationThreshold?, keepAfterCompression? } */
     memoryConfigJson: text("memory_config_json"),
+    /** Marks this as the persistent "primary" session for a user/agent */
+    isPrimary: boolean("is_primary").notNull().default(false),
+    /** Set when this session was spawned by another session via delegate_to_agent */
+    parentSessionId: text("parent_session_id"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()
@@ -154,6 +141,48 @@ export type NoteImportance = "critical" | "high" | "medium" | "low";
  * Notes are keyed by (namespace, key) — upsert on conflict keeps the latest value.
  * Namespace groups notes by task/topic (e.g. "firmware"); key is a short human label.
  */
+export type SessionTemplate = {
+  systemPromptContent: string;
+  task: string;
+  model?: string;
+  maxIterations?: number;
+  enabledToolIds?: string[];
+};
+
+/**
+ * Scheduled agent executions (heartbeat / cron-style triggers).
+ *
+ * mode="create"  → creates a fresh session from sessionTemplate on each tick
+ * mode="resume"  → injects resumeMessage into targetSessionId and re-runs it
+ */
+export const agentSchedules = pgTable(
+  "agent_schedules",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    description: text("description"),
+    isEnabled: boolean("is_enabled").notNull().default(true),
+    /** How often to fire, in minutes */
+    intervalMinutes: integer("interval_minutes").notNull(),
+    mode: text("mode").notNull().default("create").$type<ScheduleMode>(),
+    /** mode=create: full session config */
+    sessionTemplate: jsonb("session_template").$type<SessionTemplate>(),
+    /** mode=resume: session to continue */
+    targetSessionId: text("target_session_id"),
+    /** mode=resume: message injected into the session */
+    resumeMessage: text("resume_message"),
+    lastRunAt: timestamp("last_run_at"),
+    nextRunAt: timestamp("next_run_at").notNull(),
+    runCount: integer("run_count").notNull().default(0),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [index("agent_schedules_next_run_idx").on(table.nextRunAt, table.isEnabled)],
+);
+
 export const agentNotes = pgTable(
   "agent_notes",
   {

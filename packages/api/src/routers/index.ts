@@ -1,9 +1,9 @@
 import { protectedProcedure, publicProcedure, router } from "../index";
 import { systemPromptsRouter } from "./systemPrompts";
 import { toolsRouter } from "./tools";
-import { mcpServersRouter } from "./mcpServers";
 import { sessionsRouter } from "./sessions";
 import { tasksRouter } from "./tasks";
+import { schedulesRouter } from "./schedules";
 
 export const appRouter = router({
   healthCheck: publicProcedure.query(() => {
@@ -17,9 +17,9 @@ export const appRouter = router({
   }),
   systemPrompts: systemPromptsRouter,
   tools: toolsRouter,
-  mcpServers: mcpServersRouter,
   sessions: sessionsRouter,
   tasks: tasksRouter,
+  schedules: schedulesRouter,
 });
 
 export type AppRouter = typeof appRouter;
