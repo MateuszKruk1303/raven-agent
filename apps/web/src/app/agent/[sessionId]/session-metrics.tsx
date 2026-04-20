@@ -39,13 +39,6 @@ function fmtTokens(n: number): string {
   return String(n);
 }
 
-function fmtCost(usd: number): string {
-  if (usd === 0) return "$0.00";
-  if (usd < 0.0001) return "<$0.0001";
-  if (usd < 0.01) return `$${usd.toFixed(4)}`;
-  return `$${usd.toFixed(4)}`;
-}
-
 function pct(value: number, total: number): string {
   if (total === 0) return "0%";
   return `${Math.round((value / total) * 100)}%`;
@@ -55,9 +48,6 @@ function pct(value: number, total: number): string {
 
 interface IterationData {
   iteration: number;
-  inputTokens: number;
-  outputTokens: number;
-  costUsd: number | null;
   toolNames: string[];
   hasError: boolean;
   startedAt: string | null;
@@ -89,9 +79,6 @@ interface Metrics {
   // Summary
   totalDurationMs: number | null;
   iterationsUsed: number;
-  totalInputTokens: number;
-  totalOutputTokens: number;
-  totalCostUsd: number | null;
   // Per-iteration
   iterations: IterationData[];
   // Tools
@@ -111,9 +98,6 @@ function computeMetrics(logs: LogEntry[]): Metrics {
     return {
       totalDurationMs: null,
       iterationsUsed: 0,
-      totalInputTokens: 0,
-      totalOutputTokens: 0,
-      totalCostUsd: null,
       iterations: [],
       toolStats: [],
       totalToolCalls: 0,
@@ -141,9 +125,6 @@ function computeMetrics(logs: LogEntry[]): Metrics {
     if (!iterMap.has(i)) {
       iterMap.set(i, {
         iteration: i,
-        inputTokens: 0,
-        outputTokens: 0,
-        costUsd: null,
         toolNames: [],
         hasError: false,
         startedAt: null,
@@ -160,14 +141,6 @@ function computeMetrics(logs: LogEntry[]): Metrics {
         currentIter = Number(p.i ?? 0);
         const iter = getOrCreateIter(currentIter);
         iter.startedAt = log.timestamp;
-        break;
-      }
-
-      case "token_usage": {
-        const iter = getOrCreateIter(currentIter);
-        iter.inputTokens  = Number(p.inputTokens ?? 0);
-        iter.outputTokens = Number(p.outputTokens ?? 0);
-        iter.costUsd      = p.iterCostUsd != null ? Number(p.iterCostUsd) : null;
         break;
       }
 
@@ -243,15 +216,6 @@ function computeMetrics(logs: LogEntry[]): Metrics {
     }
   }
 
-  // ── Aggregate token totals from last token_usage log ─────────────────────
-  const tokenLogs = logs.filter((l) => l.type === "token_usage");
-  const lastToken = tokenLogs.at(-1);
-  const totalInputTokens  = lastToken ? Number(lastToken.payload.totalInputTokens  ?? 0) : 0;
-  const totalOutputTokens = lastToken ? Number(lastToken.payload.totalOutputTokens ?? 0) : 0;
-  const totalCostUsd      = lastToken && lastToken.payload.totalCostUsd != null
-    ? Number(lastToken.payload.totalCostUsd)
-    : null;
-
   const toolStats      = [...toolMap.values()].sort((a, b) => b.calls - a.calls);
   const totalToolCalls  = toolStats.reduce((s, t) => s + t.calls, 0);
   const totalToolErrors = toolStats.reduce((s, t) => s + t.errors, 0);
@@ -261,9 +225,6 @@ function computeMetrics(logs: LogEntry[]): Metrics {
   return {
     totalDurationMs,
     iterationsUsed: iterMap.size,
-    totalInputTokens,
-    totalOutputTokens,
-    totalCostUsd,
     iterations: [...iterMap.values()].sort((a, b) => a.iteration - b.iteration),
     toolStats,
     totalToolCalls,
@@ -323,8 +284,6 @@ export function SessionMetrics({ logs, session }: Props) {
   };
 
   const maxIter = session?.maxIterations ?? 30;
-  const maxInputTokens  = Math.max(...m.iterations.map((i) => i.inputTokens),  1);
-  const maxOutputTokens = Math.max(...m.iterations.map((i) => i.outputTokens), 1);
 
   if (logs.length === 0) {
     return (
@@ -357,20 +316,6 @@ export function SessionMetrics({ logs, session }: Props) {
             sub={`${pct(m.iterationsUsed, maxIter)} of budget`}
             accent={m.iterationsUsed >= maxIter * 0.9 ? "text-orange-400" : undefined}
           />
-          <StatCard
-            label="Tokens"
-            value={fmtTokens(m.totalInputTokens + m.totalOutputTokens)}
-            sub={`${fmtTokens(m.totalInputTokens)} in / ${fmtTokens(m.totalOutputTokens)} out`}
-          />
-          {m.totalCostUsd != null ? (
-            <StatCard
-              label="Cost"
-              value={fmtCost(m.totalCostUsd)}
-              accent="text-amber-400"
-            />
-          ) : (
-            <StatCard label="Cost" value="—" sub="model not priced" />
-          )}
         </div>
       </section>
 
@@ -385,9 +330,6 @@ export function SessionMetrics({ logs, session }: Props) {
               <thead>
                 <tr className="border-b border-border bg-muted/30">
                   <th className="px-3 py-2 text-left text-[10px] uppercase text-muted-foreground font-semibold w-10">#</th>
-                  <th className="px-3 py-2 text-left text-[10px] uppercase text-muted-foreground font-semibold">Tokens in</th>
-                  <th className="px-3 py-2 text-left text-[10px] uppercase text-muted-foreground font-semibold">Tokens out</th>
-                  <th className="px-3 py-2 text-left text-[10px] uppercase text-muted-foreground font-semibold">Cost</th>
                   <th className="px-3 py-2 text-left text-[10px] uppercase text-muted-foreground font-semibold">Tools</th>
                   <th className="px-3 py-2 text-left text-[10px] uppercase text-muted-foreground font-semibold w-4"></th>
                 </tr>
@@ -399,21 +341,6 @@ export function SessionMetrics({ logs, session }: Props) {
                     className={`border-b border-border last:border-0 ${iter.hasError ? "bg-red-500/5" : "hover:bg-muted/20"}`}
                   >
                     <td className="px-3 py-2 text-muted-foreground">{iter.iteration}</td>
-                    <td className="px-3 py-2">
-                      <div className="space-y-1">
-                        <span>{fmtTokens(iter.inputTokens)}</span>
-                        <Bar value={iter.inputTokens} max={maxInputTokens} color="bg-blue-500/60" />
-                      </div>
-                    </td>
-                    <td className="px-3 py-2">
-                      <div className="space-y-1">
-                        <span>{fmtTokens(iter.outputTokens)}</span>
-                        <Bar value={iter.outputTokens} max={maxOutputTokens} color="bg-green-500/60" />
-                      </div>
-                    </td>
-                    <td className="px-3 py-2 text-amber-400/80">
-                      {iter.costUsd != null ? fmtCost(iter.costUsd) : "—"}
-                    </td>
                     <td className="px-3 py-2">
                       {iter.toolNames.length > 0 ? (
                         <span className="text-purple-400">

@@ -6,11 +6,10 @@ import { z } from "zod";
 import { publicProcedure, router } from "../index";
 
 const sessionTemplateSchema = z.object({
-  systemPromptContent: z.string().min(1),
+  promptFileSlug: z.string().min(1),
   task: z.string().min(1),
   model: z.string().optional(),
   maxIterations: z.number().int().min(1).max(500).optional(),
-  enabledToolIds: z.array(z.string()).optional(),
 });
 
 export const schedulesRouter = router({

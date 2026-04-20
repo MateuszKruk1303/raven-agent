@@ -8,8 +8,6 @@ import UserMenu from "./user-menu";
 
 const links = [
   { to: "/agent", label: "Agent" },
-  { to: "/prompts", label: "Prompts" },
-  { to: "/tools", label: "Tools" },
 ] as const;
 
 export default function Header() {

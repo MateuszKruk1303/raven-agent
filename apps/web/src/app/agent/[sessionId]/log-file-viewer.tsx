@@ -45,7 +45,6 @@ const TYPE_COLORS: Record<string, { bg: string; text: string }> = {
   user_message:         { bg: "bg-sky-500/15",     text: "text-sky-300" },
   info:                 { bg: "bg-slate-500/10",   text: "text-slate-400" },
   error:                { bg: "bg-red-500/12",     text: "text-red-400" },
-  token_usage:          { bg: "bg-slate-500/5",    text: "text-slate-500" },
   system_prompt:        { bg: "bg-yellow-500/8",   text: "text-yellow-500" },
   observations_updated: { bg: "bg-violet-500/10",  text: "text-violet-400" },
   memory_compressing:   { bg: "bg-teal-500/10",    text: "text-teal-400" },
@@ -56,7 +55,7 @@ const TYPE_COLORS: Record<string, { bg: string; text: string }> = {
 
 const TYPE_ORDER = [
   "tool_call", "tool_result", "llm_message", "error", "tool_retry",
-  "iteration", "token_usage", "info", "response", "user_message",
+  "iteration", "info", "response", "user_message",
   "system_prompt", "observations_updated", "memory_compressing",
   "memory_compressed", "memory_reflecting", "awaiting_user_action",
   "buddy_request",

@@ -90,12 +90,11 @@ async function executeCreate(
 
   await db.insert(agentSessions).values({
     id: sessionId,
-    systemPromptContent: tpl.systemPromptContent,
+    promptFileSlug: tpl.promptFileSlug,
     task: tpl.task,
     model: tpl.model ?? "google/gemini-2.5-flash",
     maxIterations: tpl.maxIterations ?? 30,
     status: "pending",
-    enabledToolIds: JSON.stringify(tpl.enabledToolIds ?? []),
   });
 
   console.log(`[scheduler] created session ${sessionId} for schedule "${schedule.name}"`);

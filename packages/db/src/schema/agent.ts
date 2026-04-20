@@ -7,46 +7,16 @@ export type ScheduleMode = "create" | "resume";
 export type TaskStatus = "pending" | "in_progress" | "done" | "blocked" | "skipped";
 export type TaskPriority = "critical" | "high" | "medium" | "low";
 
-export const systemPrompts = pgTable("system_prompts", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  description: text("description"),
-  content: text("content").notNull(),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-  updatedAt: timestamp("updated_at")
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
-});
-
-export const tools = pgTable("tools", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull().unique(),
-  displayName: text("display_name").notNull(),
-  description: text("description").notNull(),
-  category: text("category").notNull().default("builtin"),
-  isEnabled: boolean("is_enabled").notNull().default(true),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-  updatedAt: timestamp("updated_at")
-    .defaultNow()
-    .$onUpdate(() => new Date())
-    .notNull(),
-});
-
 export const agentSessions = pgTable(
   "agent_sessions",
   {
     id: text("id").primaryKey(),
-    systemPromptId: text("system_prompt_id").references(() => systemPrompts.id, {
-      onDelete: "set null",
-    }),
-    systemPromptContent: text("system_prompt_content").notNull(),
+    promptFileSlug: text("prompt_file_slug"),
     task: text("task").notNull(),
     status: text("status").notNull().default("pending"),
     result: text("result"),
     model: text("model").notNull().default("anthropic/claude-sonnet-4-6"),
     maxIterations: integer("max_iterations").notNull().default(30),
-    enabledToolIds: text("enabled_tool_ids").notNull().default("[]"),
     messagesJson: jsonb("messages_json").$type<unknown[]>(),
     /** Compressed observations block from the Observational Memory system */
     observationsText: text("observations_text"),
@@ -107,17 +77,9 @@ export const agentLogs = pgTable(
   (table) => [index("agent_logs_session_idx").on(table.sessionId)],
 );
 
-export const systemPromptRelations = relations(systemPrompts, ({ many }) => ({
-  sessions: many(agentSessions),
-}));
-
-export const agentSessionRelations = relations(agentSessions, ({ many, one }) => ({
+export const agentSessionRelations = relations(agentSessions, ({ many }) => ({
   logs: many(agentLogs),
   tasks: many(agentTasks),
-  systemPrompt: one(systemPrompts, {
-    fields: [agentSessions.systemPromptId],
-    references: [systemPrompts.id],
-  }),
 }));
 
 export const agentTaskRelations = relations(agentTasks, ({ one }) => ({
@@ -142,11 +104,10 @@ export type NoteImportance = "critical" | "high" | "medium" | "low";
  * Namespace groups notes by task/topic (e.g. "firmware"); key is a short human label.
  */
 export type SessionTemplate = {
-  systemPromptContent: string;
+  promptFileSlug: string;
   task: string;
   model?: string;
   maxIterations?: number;
-  enabledToolIds?: string[];
 };
 
 /**

@@ -1,6 +1,4 @@
 import { protectedProcedure, publicProcedure, router } from "../index";
-import { systemPromptsRouter } from "./systemPrompts";
-import { toolsRouter } from "./tools";
 import { sessionsRouter } from "./sessions";
 import { tasksRouter } from "./tasks";
 import { schedulesRouter } from "./schedules";
@@ -15,8 +13,6 @@ export const appRouter = router({
       user: ctx.session.user,
     };
   }),
-  systemPrompts: systemPromptsRouter,
-  tools: toolsRouter,
   sessions: sessionsRouter,
   tasks: tasksRouter,
   schedules: schedulesRouter,

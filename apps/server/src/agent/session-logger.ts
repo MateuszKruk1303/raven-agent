@@ -63,23 +63,6 @@ function formatEntry(type: string, payload: Record<string, unknown>): string {
       );
       break;
     }
-    case "awaiting_user_action": {
-      parts.push(
-        `${ts}  ${tag}  tool=${String(payload.toolName ?? "")}` +
-        `  attempts=${payload.attemptsMade}  → waiting for user input`,
-      );
-      break;
-    }
-    case "tool_retry": {
-      parts.push(
-        `${ts}  ${tag}  tool=${String(payload.name ?? "")}` +
-        `  attempt=${payload.attempt}/${payload.maxAttempts}` +
-        `  reason=${String(payload.reason ?? "")}  retryIn=${payload.retryInSeconds}s`,
-      );
-      parts.push(block(`error: ${String(payload.error ?? "")}`));
-      parts.push("");
-      break;
-    }
     case "tool_call": {
       parts.push(`${ts}  ${tag}  name=${String(payload.name ?? "")}`);
       const argsJson = JSON.stringify(payload.args ?? {}, null, 2);

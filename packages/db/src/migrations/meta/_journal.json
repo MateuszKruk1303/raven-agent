@@ -36,6 +36,27 @@
       "when": 1745100000000,
       "tag": "0004_sub_agents",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1745200000000,
+      "tag": "0005_prompt_file_slug",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1745300000000,
+      "tag": "0006_drop_tools_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1745400000000,
+      "tag": "0007_drop_system_prompts",
+      "breakpoints": true
     }
   ]
 }

@@ -36,12 +36,10 @@ export const sessionsRouter = router({
   create: publicProcedure
     .input(
       z.object({
-        systemPromptId: z.string().optional(),
-        systemPromptContent: z.string().min(1),
+        promptFileSlug: z.string().min(1),
         task: z.string().min(1),
         model: z.string().min(1).default("anthropic/claude-sonnet-4-6"),
         maxIterations: z.number().int().min(1).max(500).default(30),
-        enabledToolIds: z.array(z.string()).default([]),
         /** LLM call timeout per iteration in ms (null = default 120s) */
         iterationTimeoutMs: z.number().int().min(5_000).max(600_000).nullable().optional(),
         /** Memory compression thresholds override */
@@ -73,13 +71,11 @@ export const sessionsRouter = router({
         .insert(agentSessions)
         .values({
           id: sessionId,
-          systemPromptId: input.systemPromptId ?? null,
-          systemPromptContent: input.systemPromptContent,
+          promptFileSlug: input.promptFileSlug,
           task: input.task,
           model: input.model,
           maxIterations: input.maxIterations,
           status: "pending",
-          enabledToolIds: JSON.stringify(input.enabledToolIds),
           iterationTimeoutMs: input.iterationTimeoutMs ?? null,
           memoryConfigJson: input.memoryConfig ? JSON.stringify(input.memoryConfig) : null,
         })
