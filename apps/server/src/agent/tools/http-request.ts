@@ -42,8 +42,20 @@ const httpRequestTool: BuiltinTool = {
       signal: AbortSignal.timeout(15000),
     });
 
-    const text = await response.text();
-    const preview = text.length > 2000 ? text.slice(0, 2000) + "\n...[truncated]" : text;
+    const raw = await response.text();
+    const contentType = response.headers.get("content-type") ?? "";
+    const isHtml = contentType.includes("text/html") || raw.trimStart().startsWith("<!") || raw.trimStart().startsWith("<html");
+
+    const text = isHtml
+      ? raw
+          .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
+          .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "")
+          .replace(/<!--[\s\S]*?-->/g, "")
+          .replace(/\n{3,}/g, "\n\n")
+          .trim()
+      : raw;
+
+    const preview = text.length > 4000 ? text.slice(0, 4000) + "\n...[truncated]" : text;
     return `Status: ${response.status} ${response.statusText}\n\n${preview}`;
   },
 };

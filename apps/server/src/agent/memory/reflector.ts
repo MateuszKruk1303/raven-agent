@@ -10,10 +10,14 @@ REMOVE observations that are:
 - Steps that are done and have no ongoing impact
 
 ALWAYS KEEP observations that are:
-- 🔴 priority — never remove these
+- 🔴 priority — never remove these, ever
 - Contain open questions, unresolved blockers, or future deadlines
 - Reference key decisions that shape ongoing work
 - Recent 🟡 entries (last 2 date groups)
+- Task results (entries containing "Result:" or recorded via task completion) — these are anchors for the task plan
+- Reference schemas, lookup tables, classification codes (e.g. API codes, status mappings, category systems)
+- Extracted entity IDs, record identifiers, database keys
+- Any entry that documents a discovered rule or constraint affecting how subsequent steps must behave
 
 Output only the cleaned observations, maintaining the exact same format:
 Date: YYYY-MM-DD

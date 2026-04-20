@@ -20,7 +20,16 @@ Rules:
 - Include significant tool call results as observations.
 - Group by date header. Use 24h time format.
 - Preserve exact names, values, identifiers.
-- Do NOT invent information not present in the messages.`;
+- Do NOT invent information not present in the messages.
+
+ALWAYS mark as 🔴 (never downgrade):
+- Task results recorded via task_update or task_list(action=update) with status=done — include the full result text verbatim
+- Reference schemas, code tables, classification systems (e.g. "MOVE04=animals, MOVE01=person")
+- Extracted IDs, record identifiers, database keys, entity IDs
+- API endpoint patterns, authentication credentials, access tokens
+- Discovered rules or constraints that change how subsequent steps must work
+- thinking tool outputs and conclusions
+- Any finding that invalidates a previous assumption`;
 
 export interface ObserverResult {
   observations: string;
@@ -114,7 +123,7 @@ ${messagesText}`;
       { role: "user", content: prompt },
     ],
     temperature: 0,
-    max_tokens: 2000,
+    max_tokens: 3000,
   });
 
   const newObservations = response.choices[0]?.message.content?.trim() ?? "";

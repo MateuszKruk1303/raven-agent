@@ -43,6 +43,8 @@ const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 const RETRY_DELAYS_MS: number[] = [10_000, 20_000];
 // Delays between rate-limit retries (attempt 1→2, 2→3)
 const RATE_LIMIT_DELAYS_MS: number[] = [30_000, 60_000];
+// For noUserAction tools: 1 retry after 5 s, then return error string
+const NO_USER_ACTION_RETRY_DELAY_MS = 5_000;
 
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -90,7 +92,32 @@ async function executeToolWithRetry(
   log: LogFn,
   emitter: EventEmitter,
   signal: AbortSignal,
+  noUserAction = false,
 ): Promise<string> {
+  // noUserAction tools: 1 retry after 5 s, then return error string (never block)
+  if (noUserAction) {
+    try {
+      return await handler(args, context);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await log("tool_retry", {
+        name: toolName,
+        attempt: 1,
+        maxAttempts: 2,
+        error: message,
+        retryInSeconds: NO_USER_ACTION_RETRY_DELAY_MS / 1000,
+        reason: "tool error",
+      });
+      await sleep(NO_USER_ACTION_RETRY_DELAY_MS);
+      try {
+        return await handler(args, context);
+      } catch (retryErr) {
+        const retryMessage = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        return JSON.stringify({ status: "error", error: retryMessage });
+      }
+    }
+  }
+
   const maxAttempts = 3;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -308,13 +335,12 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
   // Create Langfuse trace for this session (no-op if keys not configured)
   const trace = createTrace({
     sessionId,
-    name: session.parentSessionId ? "sub-agent-session" : "agent-session",
+    name: "agent-session",
     metadata: {
       task: session.task,
       model,
       maxIterations: session.maxIterations ?? DEFAULT_MAX_ITERATIONS,
       systemPromptId: session.systemPromptId,
-      ...(session.parentSessionId ? { parentSessionId: session.parentSessionId } : {}),
     },
     tags: [model],
   });
@@ -355,6 +381,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       string,
       (args: Record<string, unknown>, context: ToolContext) => Promise<string>
     >();
+    const toolNoUserAction = new Map<string, boolean>();
 
     // Built-in tools
     const enabledToolIds = JSON.parse(session.enabledToolIds) as string[];
@@ -363,6 +390,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       if (tool) {
         tools.push(tool.definition);
         toolHandlers.set(tool.definition.function.name, tool.handler);
+        if (tool.noUserAction) toolNoUserAction.set(tool.definition.function.name, true);
       }
     }
 
@@ -443,6 +471,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
     let toolCallCount = 0;
     let errorCount = 0;
     let learningNudgeSent = false;
+    let taskVerificationSent = false;
     const toolCallHistory: Array<{
       name: string;
       args: Record<string, unknown>;
@@ -613,6 +642,50 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
           continue;
         }
 
+        // ── Task completion verification ─────────────────────────────────────
+        // Before finishing, verify all tasks are done when a task plan exists.
+        if (!taskVerificationSent && hasTasks) {
+          taskVerificationSent = true;
+          const freshTasksForVerify = (await db
+            .select()
+            .from(agentTasks)
+            .where(eq(agentTasks.sessionId, sessionId))
+            .orderBy(asc(agentTasks.taskOrder))) as AgentTask[];
+          const incompleteTasks = freshTasksForVerify.filter(
+            (t) => t.status !== "done" && t.status !== "skipped",
+          );
+          const tasksWithoutResult = freshTasksForVerify.filter(
+            (t) => t.status === "done" && !t.result,
+          );
+          if (incompleteTasks.length > 0) {
+            const list = incompleteTasks
+              .map((t) => `[${t.id}] ${t.title} (${t.status})`)
+              .join(", ");
+            memory.addMessage({
+              role: "user",
+              content:
+                `[System: You are about to finish but ${incompleteTasks.length} task(s) are not yet done: ${list}. ` +
+                `Complete all tasks before writing the final answer.]`,
+            });
+            await log("hook_task_verification", { incompleteCount: incompleteTasks.length, tasks: list });
+            iterationSpan?.end();
+            continue;
+          }
+          if (tasksWithoutResult.length > 0) {
+            const list = tasksWithoutResult.map((t) => `[${t.id}] ${t.title}`).join(", ");
+            memory.addMessage({
+              role: "user",
+              content:
+                `[System: ${tasksWithoutResult.length} completed task(s) have no recorded result: ${list}. ` +
+                `Call task_update (or task_list action=update) with a result= that captures key findings — ` +
+                `IDs, codes, values, URLs — so the information survives memory compression.]`,
+            });
+            await log("hook_task_result_nudge", { count: tasksWithoutResult.length, tasks: list });
+            iterationSpan?.end();
+            continue;
+          }
+        }
+
         // ── beforeFinish hook (guardian pattern) ────────────────────────────
         if (hooks?.beforeFinish) {
           const guardianMessage = await hooks.beforeFinish({
@@ -673,6 +746,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
             log,
             emitter,
             abortController.signal,
+            toolNoUserAction.get(toolCall.function.name) ?? false,
           );
 
           toolSpan?.end({ output: { result } });
@@ -721,6 +795,22 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
             content: result,
           });
           continue;
+        }
+
+        // ── Task result enforcement ──────────────────────────────────────────
+        // When a task is marked done without a result, append a warning to the
+        // tool result so it's immediately visible to the agent in raw messages.
+        const isTaskDoneWithoutResult =
+          (toolCall.function.name === "task_update" || toolCall.function.name === "task_list") &&
+          (args.status === "done" || args.status === "blocked") &&
+          !args.result;
+        if (isTaskDoneWithoutResult) {
+          const taskId = (args.task_id ?? "") as string;
+          result +=
+            `\n\n[System: ⚠️ Task "${taskId}" marked done without a result. ` +
+            `Before continuing, call task_update (or task_list action=update) again with result= ` +
+            `capturing the key findings — exact IDs, codes, values, URLs — that subsequent tasks will need. ` +
+            `These results persist in the task plan and survive memory compression.]`;
         }
 
         // ── onToolCallFinish hook (success path) ────────────────────────────

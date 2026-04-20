@@ -41,7 +41,7 @@ const centralaQueryTool: BuiltinTool = {
   },
   handler: async (args) => {
     const task = args.task as string;
-    const answerJson = args.answer_json as string;
+    const answerJson = args.answer as string;
 
     let answer: unknown;
     try {

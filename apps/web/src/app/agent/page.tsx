@@ -40,8 +40,9 @@ const statusLabels = {
 } as const;
 
 type FormValues = {
-  systemPromptMode: "select" | "custom";
+  systemPromptMode: "select" | "custom" | "file";
   selectedPromptId: string;
+  selectedFileSlug: string;
   customPrompt: string;
   task: string;
   model: string;
@@ -51,7 +52,7 @@ type FormValues = {
   selectedTools: string[];
 };
 
-type Prefs = Pick<FormValues, "model" | "customModel" | "useCustomModel" | "customPrompt" | "systemPromptMode" | "selectedPromptId">;
+type Prefs = Pick<FormValues, "model" | "customModel" | "useCustomModel" | "customPrompt" | "systemPromptMode" | "selectedPromptId" | "selectedFileSlug">;
 
 function loadSession(): Partial<FormValues> {
   try {
@@ -74,6 +75,7 @@ function loadPrefs(): Partial<Prefs> {
 const DEFAULTS: FormValues = {
   systemPromptMode: "custom",
   selectedPromptId: "",
+  selectedFileSlug: "",
   customPrompt:
     "You are a helpful AI assistant. Complete the given task step by step, using available tools when needed.",
   task: "",
@@ -128,14 +130,16 @@ export default function AgentPage() {
         customPrompt: values.customPrompt ?? DEFAULTS.customPrompt,
         systemPromptMode: values.systemPromptMode ?? DEFAULTS.systemPromptMode,
         selectedPromptId: values.selectedPromptId ?? DEFAULTS.selectedPromptId,
+        selectedFileSlug: values.selectedFileSlug ?? DEFAULTS.selectedFileSlug,
       };
       localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
     } catch {}
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isRestored, values.model, values.customModel, values.useCustomModel, values.customPrompt, values.systemPromptMode, values.selectedPromptId]);
+  }, [isRestored, values.model, values.customModel, values.useCustomModel, values.customPrompt, values.systemPromptMode, values.selectedPromptId, values.selectedFileSlug]);
 
   const systemPromptMode = values.systemPromptMode ?? "custom";
   const selectedPromptId = values.selectedPromptId ?? "";
+  const selectedFileSlug = values.selectedFileSlug ?? "";
   const customPrompt = values.customPrompt ?? DEFAULTS.customPrompt;
   const model = values.model ?? DEFAULT_MODEL;
   const customModel = values.customModel ?? "";
@@ -147,6 +151,26 @@ export default function AgentPage() {
   const { data: prompts = [] } = useQuery(trpc.systemPrompts.list.queryOptions());
   const { data: tools = [] } = useQuery(trpc.tools.list.queryOptions());
   const { data: sessions = [] } = useQuery(trpc.sessions.list.queryOptions());
+
+  const { data: promptFiles = [] } = useQuery({
+    queryKey: ["prompt-files"],
+    queryFn: async () => {
+      const res = await fetch(`${env.NEXT_PUBLIC_SERVER_URL}/agent/prompt-files`);
+      return res.json() as Promise<Array<{ name: string; slug: string }>>;
+    },
+  });
+
+  const { data: selectedFileContent } = useQuery({
+    queryKey: ["prompt-file", selectedFileSlug],
+    queryFn: async () => {
+      if (!selectedFileSlug) return null;
+      const res = await fetch(`${env.NEXT_PUBLIC_SERVER_URL}/agent/prompt-files/${selectedFileSlug}`);
+      if (!res.ok) return null;
+      const data = await res.json() as { slug: string; content: string };
+      return data.content;
+    },
+    enabled: systemPromptMode === "file" && !!selectedFileSlug,
+  });
 
   const seedMutation = useMutation(trpc.tools.seed.mutationOptions());
   useEffect(() => {
@@ -168,7 +192,11 @@ export default function AgentPage() {
   const selectedPrompt =
     systemPromptMode === "select" ? prompts.find((p) => p.id === selectedPromptId) : null;
   const effectivePrompt =
-    systemPromptMode === "select" && selectedPrompt ? selectedPrompt.content : customPrompt;
+    systemPromptMode === "select" && selectedPrompt
+      ? selectedPrompt.content
+      : systemPromptMode === "file" && selectedFileContent
+        ? selectedFileContent
+        : customPrompt;
   const effectiveModel = useCustomModel ? customModel.trim() : model;
 
   const onSubmit = async () => {
@@ -332,7 +360,7 @@ export default function AgentPage() {
             <div className="flex items-center gap-3">
               <Label className="text-xs font-medium">System Prompt</Label>
               <div className="flex gap-1">
-                {(["custom", "select"] as const).map((mode) => (
+                {(["custom", "select", "file"] as const).map((mode) => (
                   <button
                     key={mode}
                     onClick={() => setValue("systemPromptMode", mode)}
@@ -342,7 +370,7 @@ export default function AgentPage() {
                         : "border-border text-muted-foreground hover:text-foreground"
                     }`}
                   >
-                    {mode === "custom" ? "Custom" : "From library"}
+                    {mode === "custom" ? "Custom" : mode === "select" ? "From library" : "From file"}
                   </button>
                 ))}
               </div>
@@ -370,6 +398,28 @@ export default function AgentPage() {
                       Add prompts →
                     </a>
                   </p>
+                )}
+              </div>
+            ) : systemPromptMode === "file" ? (
+              <div className="space-y-2">
+                <Select {...register("selectedFileSlug")}>
+                  <option value="">— Select a file —</option>
+                  {promptFiles.map((f) => (
+                    <option key={f.slug} value={f.slug}>
+                      {f.name}.md
+                    </option>
+                  ))}
+                </Select>
+                {promptFiles.length === 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    No prompt files found. Add <code className="font-mono">.md</code> files to the{" "}
+                    <code className="font-mono">prompts/</code> directory.
+                  </p>
+                )}
+                {selectedFileContent && (
+                  <div className="border border-border bg-muted/30 p-2 text-[10px] font-mono text-muted-foreground whitespace-pre-wrap max-h-28 overflow-y-auto">
+                    {selectedFileContent}
+                  </div>
                 )}
               </div>
             ) : (

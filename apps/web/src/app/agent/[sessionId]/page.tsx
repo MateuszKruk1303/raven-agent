@@ -383,6 +383,7 @@ function LogLine({ log }: { log: LogEntry }) {
   );
 }
 
+
 const statusVariant = {
   pending: "secondary",
   running: "warning",

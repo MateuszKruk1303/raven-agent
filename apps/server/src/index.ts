@@ -6,8 +6,8 @@ import { db } from "@raven-agent/db";
 import { agentLogs, agentSessions } from "@raven-agent/db/schema";
 import { env } from "@raven-agent/env/server";
 import { eq } from "drizzle-orm";
-import { readFileSync, statSync } from "node:fs";
-import { basename } from "node:path";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -368,6 +368,38 @@ app.get("/agent/logs/file/:sessionId/download", (c) => {
       headers: { "Content-Type": "text/plain; charset=utf-8", "Content-Disposition": `attachment; filename="${basename(filePath)}"` },
     });
   } catch { return c.json({ error: "Failed to read log file" }, 500); }
+});
+
+// ── Prompt files from filesystem ────────────────────────────────────────────
+// Reads .md files from <repo-root>/prompts/ directory
+
+const PROMPTS_DIR = resolve(process.cwd(), "../../prompts");
+
+function safeReadPromptsDir(): Array<{ name: string; slug: string }> {
+  try {
+    return readdirSync(PROMPTS_DIR)
+      .filter((f) => f.endsWith(".md"))
+      .map((f) => ({ name: f.replace(/\.md$/, ""), slug: f.replace(/\.md$/, "") }));
+  } catch {
+    return [];
+  }
+}
+
+app.get("/agent/prompt-files", (c) => {
+  return c.json(safeReadPromptsDir());
+});
+
+app.get("/agent/prompt-files/:slug", (c) => {
+  const slug = c.req.param("slug").replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!slug) return c.json({ error: "Invalid slug" }, 400);
+
+  const filePath = join(PROMPTS_DIR, `${slug}.md`);
+  try {
+    const content = readFileSync(filePath, "utf8");
+    return c.json({ slug, content });
+  } catch {
+    return c.json({ error: "Prompt file not found" }, 404);
+  }
 });
 
 // ── Builtin tools list (for frontend seeding) ────────────────────────────────

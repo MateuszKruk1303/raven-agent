@@ -158,7 +158,10 @@ export class MemoryManager {
       role: "user",
       content:
         "[System: Earlier conversation was compressed into memory observations above. " +
-        "Continue naturally — do not mention the compression or memory mechanics.]",
+        "Review the MEMORY block in the system prompt — it contains critical facts, task results, " +
+        "discovered IDs, codes, and schemas from earlier steps. " +
+        "The TASK PLAN in the system prompt is always current (live DB state) — check it to know where you are. " +
+        "Continue the work from where you left off. Do not mention compression or memory mechanics.]",
     });
 
     return { compressed: true, inputTokens: compressionInputTokens, outputTokens: compressionOutputTokens };
