@@ -50,6 +50,8 @@ export const sessionsRouter = router({
             keepAfterCompression: z.number().int().min(500).optional(),
           })
           .optional(),
+        /** Allowlist of tool IDs for this session (undefined/null = all tools) */
+        enabledTools: z.array(z.string()).nullable().optional(),
         /** Structured task plan — agent works through these using task_update tool */
         tasks: z
           .array(
@@ -78,6 +80,7 @@ export const sessionsRouter = router({
           status: "pending",
           iterationTimeoutMs: input.iterationTimeoutMs ?? null,
           memoryConfigJson: input.memoryConfig ? JSON.stringify(input.memoryConfig) : null,
+          enabledTools: input.enabledTools ?? null,
         })
         .returning();
 

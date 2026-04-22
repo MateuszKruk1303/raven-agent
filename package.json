@@ -34,7 +34,7 @@
     "db:push": "turbo -F @raven-agent/db db:push",
     "db:studio": "turbo -F @raven-agent/db db:studio",
     "db:generate": "turbo -F @raven-agent/db db:generate",
-    "db:migrate": "turbo -F @raven-agent/db db:migrate",
+    "db:migrate": "turbo -F @raven-agent/db db:push",
     "db:start": "turbo -F @raven-agent/db db:start",
     "db:watch": "turbo -F @raven-agent/db db:watch",
     "db:stop": "turbo -F @raven-agent/db db:stop",

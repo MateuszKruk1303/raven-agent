@@ -28,6 +28,8 @@ export const agentSessions = pgTable(
     isPrimary: boolean("is_primary").notNull().default(false),
     /** Set when this session was spawned by another session via delegate_to_agent */
     parentSessionId: text("parent_session_id"),
+    /** Allowlist of tool IDs available to this session (null = all tools) */
+    enabledTools: jsonb("enabled_tools").$type<string[]>(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()

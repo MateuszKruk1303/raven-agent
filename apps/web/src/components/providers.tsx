@@ -1,6 +1,6 @@
 "use client";
 
-import { Toaster } from "@raven-agent/ui/components/sonner";
+import { Toaster } from "@raven-agent/ui/organisms/sonner";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { useEffect } from "react";

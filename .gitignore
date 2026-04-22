@@ -54,3 +54,5 @@ temp
 scraping/
 /sandbox/
 /scripts
+/prompts/*
+05_01_agent_graph

@@ -1,4 +1,4 @@
-import { Button } from "@raven-agent/ui/components/button";
+import { Button } from "@raven-agent/ui/atoms/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -7,8 +7,8 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@raven-agent/ui/components/dropdown-menu";
-import { Skeleton } from "@raven-agent/ui/components/skeleton";
+} from "@raven-agent/ui/molecules/dropdown-menu";
+import { Skeleton } from "@raven-agent/ui/atoms/skeleton";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 

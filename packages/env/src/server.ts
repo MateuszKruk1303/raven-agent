@@ -10,6 +10,7 @@ export const env = createEnv({
     CORS_ORIGIN: z.url(),
     OPENROUTER_API_KEY: z.string().min(1),
     CENTRALA_API_KEY: z.string().min(1),
+    OPENAI_API_KEY: z.string().optional(),
     NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
     // Filesystem tools sandbox root — required when using fs_read/fs_search/fs_write/fs_manage
     FS_ROOT: z.string().optional(),

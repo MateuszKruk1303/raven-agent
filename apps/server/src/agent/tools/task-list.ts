@@ -138,6 +138,7 @@ const taskListTool: BuiltinTool = {
       // Clear existing tasks for this session
       await db.delete(agentTasks).where(eq(agentTasks.sessionId, context.sessionId));
 
+      const now = new Date();
       const rows = rawTasks.map((t, i) => ({
         id: t.id,
         sessionId: context.sessionId,
@@ -148,6 +149,9 @@ const taskListTool: BuiltinTool = {
         priority: (t.priority ?? "medium") as TaskPriority,
         taskOrder: i,
         result: null,
+        startedAt: null,
+        completedAt: null,
+        createdAt: now,
       }));
 
       await db.insert(agentTasks).values(rows);
@@ -182,6 +186,9 @@ const taskListTool: BuiltinTool = {
         priority: (t.priority ?? "medium") as TaskPriority,
         taskOrder: maxOrder + 1,
         result: null,
+        startedAt: null,
+        completedAt: null,
+        createdAt: new Date(),
       });
 
       await context.log("task_added", { taskId: t.id, title: t.title });
@@ -196,6 +203,36 @@ const taskListTool: BuiltinTool = {
 
       if (!taskId) return "[ERROR] 'task_id' is required for update action.";
       if (!status) return "[ERROR] 'status' is required for update action.";
+
+      // Guard: enforce dependencies before allowing in_progress
+      if (status === "in_progress") {
+        const [existing] = await db
+          .select()
+          .from(agentTasks)
+          .where(and(eq(agentTasks.id, taskId), eq(agentTasks.sessionId, context.sessionId)))
+          .limit(1);
+        if (!existing) return `[ERROR] Task "${taskId}" not found in this session.`;
+
+        const deps = (existing.dependsOn as string[]) ?? [];
+        if (deps.length > 0) {
+          const allTasks = await db
+            .select({ id: agentTasks.id, status: agentTasks.status, title: agentTasks.title })
+            .from(agentTasks)
+            .where(eq(agentTasks.sessionId, context.sessionId));
+          const taskMap = new Map(allTasks.map((t) => [t.id, t]));
+          const unfinished = deps.filter((id) => {
+            const dep = taskMap.get(id);
+            return dep && dep.status !== "done" && dep.status !== "skipped";
+          });
+          if (unfinished.length > 0) {
+            const names = unfinished.map((id) => {
+              const dep = taskMap.get(id);
+              return `[${id}] ${dep?.title ?? id} (${dep?.status ?? "unknown"})`;
+            });
+            return `[ERROR] Cannot start "${taskId}" — unfinished dependencies: ${names.join(", ")}. Complete those first.`;
+          }
+        }
+      }
 
       const now = new Date();
       const updates: { status: TaskStatus; result?: string; startedAt?: Date; completedAt?: Date } = { status };

@@ -1,12 +1,12 @@
 "use client";
 
-import { Button } from "@raven-agent/ui/components/button";
+import { Button } from "@raven-agent/ui/atoms/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@raven-agent/ui/components/dropdown-menu";
+} from "@raven-agent/ui/molecules/dropdown-menu";
 import { Moon, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
 import * as React from "react";

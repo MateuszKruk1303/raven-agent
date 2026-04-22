@@ -1,6 +1,6 @@
-import { Button } from "@raven-agent/ui/components/button";
-import { Input } from "@raven-agent/ui/components/input";
-import { Label } from "@raven-agent/ui/components/label";
+import { Button } from "@raven-agent/ui/atoms/button";
+import { Input } from "@raven-agent/ui/atoms/input";
+import { Label } from "@raven-agent/ui/atoms/label";
 import { useForm } from "@tanstack/react-form";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";

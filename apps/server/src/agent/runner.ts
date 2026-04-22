@@ -8,6 +8,7 @@ import OpenAI from "openai";
 import { DEFAULT_MAX_ITERATIONS, OPENROUTER_BASE_URL, PROMPTS_DIR } from "./config.js";
 import { getOrCreateEmitter, removeEmitter } from "./emitter.js";
 import { UserStopError } from "./errors.js";
+import { callLlmWithRetry, LLM_MAX_RETRY_ATTEMPTS } from "./llm-retry.js";
 import { getHooks, unregisterHooks } from "./hooks.js";
 export { registerHooks } from "./hooks.js";
 export type { AgentHooks } from "./hooks.js";
@@ -89,9 +90,14 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
   let memory: MemoryManager | null = null;
 
   try {
+    const enabledToolIds = Array.isArray(session.enabledTools) && session.enabledTools.length > 0
+      ? new Set(session.enabledTools as string[])
+      : null;
+
     const tools: OpenAI.ChatCompletionTool[] = [];
     const toolHandlers = new Map<string, (args: Record<string, unknown>, context: ToolContext) => Promise<string>>();
     for (const tool of Object.values(BUILTIN_TOOLS)) {
+      if (enabledToolIds && !enabledToolIds.has(tool.id)) continue;
       tools.push(tool.definition);
       toolHandlers.set(tool.definition.function.name, tool.handler);
     }
@@ -122,6 +128,21 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
       .from(agentTasks)
       .where(eq(agentTasks.sessionId, sessionId))
       .orderBy(asc(agentTasks.taskOrder))) as AgentTask[];
+
+    // ── Stale task recovery ──────────────────────────────────────────────────
+    const staleInProgress = sessionTasks.filter((t) => t.status === "in_progress");
+    if (staleInProgress.length > 0) {
+      for (const task of staleInProgress) {
+        await db.update(agentTasks)
+          .set({ status: "pending", startedAt: null })
+          .where(eq(agentTasks.id, task.id));
+        task.status = "pending";
+      }
+      await log("info", {
+        message: `Recovered ${staleInProgress.length} stale task(s) back to pending`,
+        taskIds: staleInProgress.map((t) => t.id),
+      });
+    }
 
     const hasTasks = sessionTasks.length > 0;
 
@@ -193,24 +214,37 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
         modelParameters: { toolCount: tools.length },
       });
 
-      const llmCall = client.chat.completions.create(
-        {
-          model,
-          messages: llmMessages,
-          tools: tools.length > 0 ? tools : undefined,
-          tool_choice: tools.length > 0 ? "auto" : undefined,
+      const response = await callLlmWithRetry(
+        () => {
+          const call = client.chat.completions.create(
+            {
+              model,
+              messages: llmMessages,
+              tools: tools.length > 0 ? tools : undefined,
+              tool_choice: tools.length > 0 ? "auto" : undefined,
+            },
+            { signal: abortController.signal, timeout: iterationTimeoutMs ?? 120_000 },
+          );
+          return iterationTimeoutMs
+            ? Promise.race([
+                call,
+                new Promise<never>((_, reject) =>
+                  setTimeout(() => reject(new Error(`LLM call timed out after ${iterationTimeoutMs}ms`)), iterationTimeoutMs),
+                ),
+              ])
+            : call;
         },
-        { signal: abortController.signal, timeout: iterationTimeoutMs ?? 120_000 },
+        (attempt, delayMs, err) => {
+          void log("warn", {
+            message: `Transient LLM error (attempt ${attempt}/${LLM_MAX_RETRY_ATTEMPTS}), retrying in ${delayMs}ms: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        },
       );
 
-      const response = iterationTimeoutMs
-        ? await Promise.race([
-            llmCall,
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error(`LLM call timed out after ${iterationTimeoutMs}ms`)), iterationTimeoutMs),
-            ),
-          ])
-        : await llmCall;
+      if (!response || !response.choices?.length) {
+        const body = JSON.stringify(response ?? null);
+        throw new Error(`Invalid LLM response (no choices): ${body}`);
+      }
 
       generation?.end({ output: response.choices[0]?.message });
 
@@ -254,7 +288,7 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
           }
           if (tasksWithoutResult.length > 0) {
             const list = tasksWithoutResult.map((t) => `[${t.id}] ${t.title}`).join(", ");
-            memory.addMessage({ role: "user", content: `[System: ${tasksWithoutResult.length} completed task(s) have no recorded result: ${list}. Call task_update (or task_list action=update) with a result= that captures key findings — IDs, codes, values, URLs — so the information survives memory compression.]` });
+            memory.addMessage({ role: "user", content: `[System: ${tasksWithoutResult.length} completed task(s) have no recorded result: ${list}. Call task_list action=update with a result= that captures key findings — IDs, codes, values, URLs — so the information survives memory compression.]` });
             await log("hook_task_result_nudge", { count: tasksWithoutResult.length, tasks: list });
             iterationSpan?.end();
             continue;
@@ -326,14 +360,14 @@ export async function runAgent(sessionId: string, openrouterApiKey: string) {
         }
 
         const isTaskDoneWithoutResult =
-          (toolCall.function.name === "task_update" || toolCall.function.name === "task_list") &&
+          toolCall.function.name === "task_list" &&
           (args.status === "done" || args.status === "blocked") &&
           !args.result;
         if (isTaskDoneWithoutResult) {
           const taskId = (args.task_id ?? "") as string;
           result +=
             `\n\n[System: ⚠️ Task "${taskId}" marked done without a result. ` +
-            `Before continuing, call task_update (or task_list action=update) again with result= ` +
+            `Before continuing, call task_list action=update again with result= ` +
             `capturing the key findings — exact IDs, codes, values, URLs — that subsequent tasks will need. ` +
             `These results persist in the task plan and survive memory compression.]`;
         }
