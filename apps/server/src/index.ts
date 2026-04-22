@@ -7,7 +7,6 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 
-import { startScheduler, stopScheduler } from "./agent/scheduler.js";
 import { agentControlRoutes } from "./routes/agent-control.js";
 import { agentStreamRoutes } from "./routes/agent-stream.js";
 import { logFileRoutes } from "./routes/log-files.js";
@@ -55,11 +54,8 @@ app.post("/centrala/verify", async (c) => {
 
 app.get("/", (c) => c.text("OK"));
 
-startScheduler(env.OPENROUTER_API_KEY);
-
-process.on("exit",   () => { stopScheduler(); });
-process.on("SIGINT",  () => { stopScheduler(); process.exit(0); });
-process.on("SIGTERM", () => { stopScheduler(); process.exit(0); });
+process.on("SIGINT",  () => { process.exit(0); });
+process.on("SIGTERM", () => { process.exit(0); });
 
 export default {
   port: Number(process.env.PORT) || 3000,

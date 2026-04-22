@@ -1,151 +1,120 @@
-import OpenAI from "openai";
-import type { LangfuseParent } from "langfuse";
+import type { DbItem, TokenUsage } from "../domain.js";
+import { emptyUsage } from "../domain.js";
+import { generateText } from "../ai/client.js";
 
-const OBSERVER_SYSTEM_PROMPT = `You are a memory observer agent. Your job is to compress conversation messages into concise, structured observations.
-
-Output format — use exactly this structure:
-Date: YYYY-MM-DD
-- 🔴 HH:MM Critical fact (key decision, error, constraint, deadline)
-  - 🔴 HH:MM Sub-detail if needed
-- 🟡 HH:MM Moderately important (likely useful context)
-- 🟢 HH:MM General info (background, completed step, FYI)
-
-Priority levels:
-🔴 = Must remember — key facts, decisions made, failures, open blockers
-🟡 = Probably useful — context that may matter in a follow-up
-🟢 = Nice to know — completed routine steps, general background
-
-Rules:
-- Be extremely concise. One line per observation.
-- Include significant tool call results as observations.
-- Group by date header. Use 24h time format.
-- Preserve exact names, values, identifiers.
-- Do NOT invent information not present in the messages.
-
-ALWAYS mark as 🔴 (never downgrade):
-- Task results recorded via task_update or task_list(action=update) with status=done — include the full result text verbatim
-- Reference schemas, code tables, classification systems (e.g. "MOVE04=animals, MOVE01=person")
-- Extracted IDs, record identifiers, database keys, entity IDs
-- API endpoint patterns, authentication credentials, access tokens
-- Discovered rules or constraints that change how subsequent steps must work
-- thinking tool outputs and conclusions
-- Any finding that invalidates a previous assumption`;
+const MAX_SECTION_CHARS = 6_000;
+const MAX_TOOL_CHARS = 3_000;
 
 export interface ObserverResult {
   observations: string;
-  inputTokens: number;
-  outputTokens: number;
+  raw: string;
+  usage: TokenUsage;
 }
 
-/**
- * Observer agent: compresses raw messages into dated, emoji-prioritized observations.
- * Appends new observations after existing ones (does not modify the existing block).
- */
-export async function runObserver(
-  client: OpenAI,
-  model: string,
-  messages: OpenAI.ChatCompletionMessageParam[],
-  existingObservations: string,
-  date: string,
-  langfuseParent?: LangfuseParent,
-): Promise<ObserverResult> {
-  const messagesText = messages
-    .map((msg) => {
-      const role = msg.role.toUpperCase();
-      let contentStr = "";
+const truncate = (text: string, limit: number): string =>
+  text.length <= limit ? text : `${text.slice(0, limit - 3)}…`;
 
-      const content = (msg as { content?: unknown }).content;
-      if (typeof content === "string") {
-        contentStr = content.slice(0, 3000);
-      } else if (Array.isArray(content)) {
-        contentStr = content
-          .filter(
-            (p): p is { type: "text"; text: string } =>
-              typeof p === "object" &&
-              p !== null &&
-              (p as { type: string }).type === "text",
-          )
-          .map((p) => p.text)
-          .join(" ")
-          .slice(0, 3000);
+export const serializeItems = (
+  items: DbItem[],
+  actorNames: Map<string, string>,
+): string =>
+  items
+    .sort((a, b) => a.sequence - b.sequence)
+    .map(item => {
+      const actor = item.actorId ? actorNames.get(item.actorId) ?? "unknown" : "system";
+      switch (item.type) {
+        case "message":
+          return `[${actor}] ${truncate(String(item.contentJson.text ?? item.contentJson.role ?? ""), MAX_SECTION_CHARS)}`;
+        case "decision":
+          return `[${actor}] decided: ${truncate(String(item.contentJson.text ?? ""), MAX_SECTION_CHARS)}`;
+        case "invocation":
+          return `[${actor}] called ${item.contentJson.tool}(${truncate(JSON.stringify(item.contentJson.input ?? {}), MAX_TOOL_CHARS)})`;
+        case "result":
+          return `[${actor}] ${item.contentJson.tool} → ${truncate(String(item.contentJson.output ?? ""), MAX_TOOL_CHARS)}`;
+        default:
+          return `[${actor}] ${truncate(JSON.stringify(item.contentJson), MAX_SECTION_CHARS)}`;
       }
-
-      // Append tool call names for assistant messages
-      if (msg.role === "assistant") {
-        const toolCalls = (msg as OpenAI.ChatCompletionAssistantMessageParam)
-          .tool_calls;
-        if (toolCalls?.length) {
-          const callsSummary = toolCalls
-            .map(
-              (tc) =>
-                `${tc.function.name}(${tc.function.arguments.slice(0, 200)})`,
-            )
-            .join(", ");
-          contentStr = contentStr
-            ? `${contentStr} [calls: ${callsSummary}]`
-            : `[calls: ${callsSummary}]`;
-        }
-      }
-
-      return `[${role}]: ${contentStr}`;
     })
-    .join("\n\n");
+    .join("\n");
 
-  const prompt = existingObservations
-    ? `Current date: ${date}
+const SYSTEM_PROMPT = `You are the memory consciousness of a multi-agent task system.
+Your observations will be the ONLY historical context actors have about past work.
 
-Existing observations — keep exactly as-is, only ADD new observations after them:
-${existingObservations}
+Extract high-fidelity observations from the task execution log below.
+Do not chat. Do not explain. Output only structured XML.
 
---- NEW MESSAGES TO COMPRESS ---
-${messagesText}
+Rules:
+1) Prioritize user goals, completed deliverables, and key decisions.
+2) Priority markers:
+   - 🔴 high: user goals, completed artifacts, critical decisions, final outcomes.
+   - 🟡 medium: active work, research findings, tool results, delegation patterns.
+   - 🟢 low: tentative details, intermediate steps.
+3) Preserve concrete details: artifact paths, task titles, actor names, specific findings.
+4) Capture inter-task relationships: delegations, dependencies, artifact usage.
+5) Keep observations concise but information-dense.
+6) Do NOT repeat observations that already exist in previous observations.
 
-Add new observations for the messages above (placed after the existing block):`
-    : `Current date: ${date}
+Output format (strict):
+<observations>
+* 🔴 ...
+* 🟡 ...
+</observations>
 
-Compress these messages into observations:
-${messagesText}`;
+<current-focus>
+Primary: ...
+</current-focus>`.trim();
 
-  const generation = langfuseParent?.generation({
-    name: "memory-observer",
-    model,
-    input: [
-      { role: "system", content: OBSERVER_SYSTEM_PROMPT },
-      { role: "user", content: prompt },
-    ],
-    metadata: { messageCount: messages.length },
+const buildPrompt = (previousObservations: string, itemHistory: string): string =>
+  [
+    "## Previous Observations",
+    "",
+    previousObservations || "[none]",
+    "",
+    "---",
+    "",
+    "Do not repeat these existing observations. Only extract new ones.",
+    "",
+    "## New Task Execution Log",
+    "",
+    itemHistory || "[none]",
+    "",
+    "---",
+    "",
+    "Extract new observations. Return only XML with <observations> and <current-focus>.",
+  ].join("\n");
+
+const extractTag = (text: string, tag: string): string | undefined => {
+  const match = text.match(new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, "i"));
+  return match?.[1]?.trim() || undefined;
+};
+
+export const parseObserverOutput = (raw: string): Omit<ObserverResult, "usage"> => ({
+  observations: extractTag(raw, "observations") ?? raw.trim(),
+  raw,
+});
+
+export const runObserver = async (
+  apiKey: string,
+  previousObservations: string,
+  items: DbItem[],
+  actorNames: Map<string, string>,
+): Promise<ObserverResult> => {
+  const history = serializeItems(items, actorNames);
+  if (!history.trim()) {
+    return { observations: "", raw: "", usage: emptyUsage() };
+  }
+
+  const result = await generateText(apiKey, {
+    instructions: SYSTEM_PROMPT,
+    input: buildPrompt(previousObservations, history),
   });
 
-  const response = await client.chat.completions.create({
-    model,
-    messages: [
-      { role: "system", content: OBSERVER_SYSTEM_PROMPT },
-      { role: "user", content: prompt },
-    ],
-    temperature: 0,
-    max_tokens: 3000,
-  });
+  const parsed = parseObserverOutput(result.text);
+  return { ...parsed, usage: result.usage ?? emptyUsage() };
+};
 
-  const newObservations = response.choices[0]?.message.content?.trim() ?? "";
-  const inputTokens = response.usage?.prompt_tokens ?? 0;
-  const outputTokens = response.usage?.completion_tokens ?? 0;
+const CHARS_PER_TOKEN = 3.5;
+const SAFETY_MARGIN = 1.15;
 
-  generation?.end({
-    output: newObservations,
-    usage: response.usage
-      ? {
-          input: inputTokens,
-          output: outputTokens,
-          total: response.usage.total_tokens,
-          unit: "TOKENS",
-        }
-      : undefined,
-  });
-
-  let observations: string;
-  if (!newObservations) observations = existingObservations;
-  else if (existingObservations) observations = `${existingObservations}\n\n${newObservations}`;
-  else observations = newObservations;
-
-  return { observations, inputTokens, outputTokens };
-}
+export const estimateTokens = (text: string): number =>
+  Math.ceil((text.length / CHARS_PER_TOKEN) * SAFETY_MARGIN);

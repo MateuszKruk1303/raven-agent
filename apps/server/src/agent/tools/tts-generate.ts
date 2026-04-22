@@ -58,7 +58,7 @@ async function saveAudio(
 async function sendToCentrala(
   base64: string,
   task: string,
-  sessionId: string,
+  _sessionId: string,
 ): Promise<string> {
   const payload = {
     apikey: env.CENTRALA_API_KEY,

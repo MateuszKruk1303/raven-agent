@@ -3,8 +3,7 @@ import { boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex }
 
 export type ScheduleMode = "create" | "resume";
 
-// ── Task status and priority types ───────────────────────────────────────────
-export type TaskStatus = "pending" | "in_progress" | "done" | "blocked" | "skipped";
+export type TaskStatus = "pending" | "in_progress" | "done" | "blocked" | "skipped" | "todo" | "waiting";
 export type TaskPriority = "critical" | "high" | "medium" | "low";
 
 export const agentSessions = pgTable(
@@ -13,23 +12,19 @@ export const agentSessions = pgTable(
     id: text("id").primaryKey(),
     promptFileSlug: text("prompt_file_slug"),
     task: text("task").notNull(),
+    goal: text("goal"),
     status: text("status").notNull().default("pending"),
     result: text("result"),
     model: text("model").notNull().default("anthropic/claude-sonnet-4-6"),
     maxIterations: integer("max_iterations").notNull().default(30),
     messagesJson: jsonb("messages_json").$type<unknown[]>(),
-    /** Compressed observations block from the Observational Memory system */
     observationsText: text("observations_text"),
-    /** Per-session LLM call timeout in ms (null = use default 120s) */
     iterationTimeoutMs: integer("iteration_timeout_ms"),
-    /** JSON config for memory thresholds: { rawThreshold?, observationThreshold?, keepAfterCompression? } */
     memoryConfigJson: text("memory_config_json"),
-    /** Marks this as the persistent "primary" session for a user/agent */
     isPrimary: boolean("is_primary").notNull().default(false),
-    /** Set when this session was spawned by another session via delegate_to_agent */
     parentSessionId: text("parent_session_id"),
-    /** Allowlist of tool IDs available to this session (null = all tools) */
     enabledTools: jsonb("enabled_tools").$type<string[]>(),
+    usageJson: jsonb("usage_json").$type<{ inputTokens: number; outputTokens: number; totalTokens: number; cachedTokens: number }>(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()
@@ -39,11 +34,6 @@ export const agentSessions = pgTable(
   (table) => [index("agent_sessions_status_idx").on(table.status)],
 );
 
-/**
- * Structured task plan for a session.
- * The agent works through tasks in order, using the task_update tool to track progress.
- * Supports dependencies: a task is eligible when all its dependsOn tasks are done.
- */
 export const agentTasks = pgTable(
   "agent_tasks",
   {
@@ -61,8 +51,77 @@ export const agentTasks = pgTable(
     startedAt: timestamp("started_at"),
     completedAt: timestamp("completed_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
+    parentTaskId: text("parent_task_id"),
+    ownerActorId: text("owner_actor_id"),
+    memoryJson: jsonb("memory_json").$type<{ observations: string; lastObservedSeq: number; observationTokens: number; generation: number }>(),
+    recoveryJson: jsonb("recovery_json").$type<{ autoRetry: boolean; attempts: number; lastFailureKind: string; lastFailureMessage: string; lastFailureAt: string; nextRetryAt?: string }>(),
   },
   (table) => [index("agent_tasks_session_idx").on(table.sessionId)],
+);
+
+export const agentActors = pgTable(
+  "agent_actors",
+  {
+    id: text("id").primaryKey(),
+    sessionId: text("session_id").notNull().references(() => agentSessions.id, { onDelete: "cascade" }),
+    type: text("type").notNull().default("agent"),
+    name: text("name").notNull(),
+    status: text("status").notNull().default("idle"),
+    capabilitiesJson: jsonb("capabilities_json").$type<{ tools: string[]; instructions: string; webSearch?: boolean }>(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [index("agent_actors_session_idx").on(table.sessionId)],
+);
+
+export const agentItems = pgTable(
+  "agent_items",
+  {
+    id: text("id").primaryKey(),
+    sessionId: text("session_id").notNull().references(() => agentSessions.id, { onDelete: "cascade" }),
+    taskId: text("task_id").references(() => agentTasks.id, { onDelete: "cascade" }),
+    actorId: text("actor_id"),
+    type: text("type").notNull(),
+    contentJson: jsonb("content_json").notNull().default({}),
+    sequence: integer("sequence").notNull().default(0),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("agent_items_session_idx").on(table.sessionId),
+    index("agent_items_task_idx").on(table.taskId),
+  ],
+);
+
+export const agentArtifacts = pgTable(
+  "agent_artifacts",
+  {
+    id: text("id").primaryKey(),
+    sessionId: text("session_id").notNull().references(() => agentSessions.id, { onDelete: "cascade" }),
+    taskId: text("task_id").references(() => agentTasks.id, { onDelete: "set null" }),
+    kind: text("kind").notNull().default("file"),
+    path: text("path").notNull(),
+    version: integer("version").notNull().default(1),
+    metadataJson: jsonb("metadata_json").$type<Record<string, unknown>>(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [index("agent_artifacts_session_idx").on(table.sessionId)],
+);
+
+export const agentRelations = pgTable(
+  "agent_relations",
+  {
+    id: text("id").primaryKey(),
+    sessionId: text("session_id").notNull().references(() => agentSessions.id, { onDelete: "cascade" }),
+    fromKind: text("from_kind").notNull(),
+    fromId: text("from_id").notNull(),
+    relationType: text("relation_type").notNull(),
+    toKind: text("to_kind").notNull(),
+    toId: text("to_id").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("agent_relations_session_idx").on(table.sessionId),
+    index("agent_relations_from_idx").on(table.fromId),
+  ],
 );
 
 export const agentLogs = pgTable(
@@ -82,6 +141,10 @@ export const agentLogs = pgTable(
 export const agentSessionRelations = relations(agentSessions, ({ many }) => ({
   logs: many(agentLogs),
   tasks: many(agentTasks),
+  actors: many(agentActors),
+  items: many(agentItems),
+  artifacts: many(agentArtifacts),
+  relations: many(agentRelations),
 }));
 
 export const agentTaskRelations = relations(agentTasks, ({ one }) => ({
@@ -98,13 +161,44 @@ export const agentLogRelations = relations(agentLogs, ({ one }) => ({
   }),
 }));
 
+export const agentActorRelations = relations(agentActors, ({ one }) => ({
+  session: one(agentSessions, {
+    fields: [agentActors.sessionId],
+    references: [agentSessions.id],
+  }),
+}));
+
+export const agentItemRelations = relations(agentItems, ({ one }) => ({
+  session: one(agentSessions, {
+    fields: [agentItems.sessionId],
+    references: [agentSessions.id],
+  }),
+  task: one(agentTasks, {
+    fields: [agentItems.taskId],
+    references: [agentTasks.id],
+  }),
+}));
+
+export const agentArtifactRelations = relations(agentArtifacts, ({ one }) => ({
+  session: one(agentSessions, {
+    fields: [agentArtifacts.sessionId],
+    references: [agentSessions.id],
+  }),
+  task: one(agentTasks, {
+    fields: [agentArtifacts.taskId],
+    references: [agentTasks.id],
+  }),
+}));
+
+export const agentRelationRelations = relations(agentRelations, ({ one }) => ({
+  session: one(agentSessions, {
+    fields: [agentRelations.sessionId],
+    references: [agentSessions.id],
+  }),
+}));
+
 export type NoteImportance = "critical" | "high" | "medium" | "low";
 
-/**
- * Persistent cross-session scratchpad for agents.
- * Notes are keyed by (namespace, key) — upsert on conflict keeps the latest value.
- * Namespace groups notes by task/topic (e.g. "firmware"); key is a short human label.
- */
 export type SessionTemplate = {
   promptFileSlug: string;
   task: string;
@@ -112,12 +206,6 @@ export type SessionTemplate = {
   maxIterations?: number;
 };
 
-/**
- * Scheduled agent executions (heartbeat / cron-style triggers).
- *
- * mode="create"  → creates a fresh session from sessionTemplate on each tick
- * mode="resume"  → injects resumeMessage into targetSessionId and re-runs it
- */
 export const agentSchedules = pgTable(
   "agent_schedules",
   {
@@ -125,14 +213,10 @@ export const agentSchedules = pgTable(
     name: text("name").notNull(),
     description: text("description"),
     isEnabled: boolean("is_enabled").notNull().default(true),
-    /** How often to fire, in minutes */
     intervalMinutes: integer("interval_minutes").notNull(),
     mode: text("mode").notNull().default("create").$type<ScheduleMode>(),
-    /** mode=create: full session config */
     sessionTemplate: jsonb("session_template").$type<SessionTemplate>(),
-    /** mode=resume: session to continue */
     targetSessionId: text("target_session_id"),
-    /** mode=resume: message injected into the session */
     resumeMessage: text("resume_message"),
     lastRunAt: timestamp("last_run_at"),
     nextRunAt: timestamp("next_run_at").notNull(),
@@ -150,13 +234,9 @@ export const agentNotes = pgTable(
   "agent_notes",
   {
     id: text("id").primaryKey(),
-    /** Task/topic grouping, e.g. "firmware", "recon", "general" */
     namespace: text("namespace").notNull(),
-    /** Short unique label within the namespace, e.g. "password", "failed_approach_1" */
     key: text("key").notNull(),
-    /** The actual fact or observation */
     content: text("content").notNull(),
-    /** Importance level for the agent to prioritise reading */
     importance: text("importance").notNull().default("medium").$type<NoteImportance>(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")

@@ -1,87 +1,83 @@
-import OpenAI from "openai";
-import type { LangfuseParent } from "langfuse";
-
-const REFLECTOR_SYSTEM_PROMPT = `You are a memory reflector agent. Your job is garbage-collect observations by removing outdated or irrelevant entries.
-
-REMOVE observations that are:
-- Completed/resolved with no future relevance
-- Redundant with other observations (keep the most specific/recent one)
-- Very old 🟢 entries unlikely to matter for the current task
-- Steps that are done and have no ongoing impact
-
-ALWAYS KEEP observations that are:
-- 🔴 priority — never remove these, ever
-- Contain open questions, unresolved blockers, or future deadlines
-- Reference key decisions that shape ongoing work
-- Recent 🟡 entries (last 2 date groups)
-- Task results (entries containing "Result:" or recorded via task completion) — these are anchors for the task plan
-- Reference schemas, lookup tables, classification codes (e.g. API codes, status mappings, category systems)
-- Extracted entity IDs, record identifiers, database keys
-- Any entry that documents a discovered rule or constraint affecting how subsequent steps must behave
-
-Output only the cleaned observations, maintaining the exact same format:
-Date: YYYY-MM-DD
-- 🔴 HH:MM ...
-- 🟡 HH:MM ...
-- 🟢 HH:MM ...`;
+import type { TokenUsage } from "../domain.js";
+import { emptyUsage, addUsage } from "../domain.js";
+import { generateText } from "../ai/client.js";
+import { estimateTokens } from "./observer.js";
 
 export interface ReflectorResult {
   observations: string;
-  inputTokens: number;
-  outputTokens: number;
+  tokenCount: number;
+  compressionLevel: number;
+  usage: TokenUsage;
 }
 
-/**
- * Reflector agent: garbage-collects the observations block when it exceeds the token threshold.
- * Removes redundant/completed entries while preserving critical information.
- */
-export async function runReflector(
-  client: OpenAI,
-  model: string,
+const COMPRESSION_LEVELS = [
+  "",
+  "Condense older observations more aggressively. Preserve detail for recent ones only.",
+  "Heavily condense. Remove redundancy, keep only durable facts, active commitments, and blockers.",
+] as const;
+
+const SYSTEM_PROMPT = `You are the observation reflector of a multi-agent task system.
+You must reorganize and compress observations while preserving continuity.
+
+Rules:
+1) Your output is the ENTIRE memory. Anything omitted is forgotten.
+2) Keep user goals and completed deliverables as highest priority.
+3) Keep active tasks, blockers, and artifact references.
+4) Condense older details first. Preserve recent details more strongly.
+5) Resolve contradictions by preferring newer observations.
+6) Output only compressed observations in XML:
+
+<observations> ... </observations>`.trim();
+
+const buildPrompt = (observations: string, guidance: string): string =>
+  [
+    "Compress and reorganize the observation memory below.",
+    guidance ? `Additional guidance: ${guidance}` : "",
+    "",
+    "<observations>",
+    observations,
+    "</observations>",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+const extractTag = (text: string, tag: string): string | undefined => {
+  const match = text.match(new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, "i"));
+  return match?.[1]?.trim() || undefined;
+};
+
+export const runReflector = async (
+  apiKey: string,
   observations: string,
-  langfuseParent?: LangfuseParent,
-): Promise<ReflectorResult> {
-  const generation = langfuseParent?.generation({
-    name: "memory-reflector",
-    model,
-    input: [
-      { role: "system", content: REFLECTOR_SYSTEM_PROMPT },
-      {
-        role: "user",
-        content: `Garbage-collect these observations, removing outdated or irrelevant entries:\n\n${observations}`,
-      },
-    ],
-    metadata: { observationsLength: observations.length },
-  });
+  targetTokens: number,
+): Promise<ReflectorResult> => {
+  let bestObservations = observations;
+  let bestTokens = estimateTokens(observations);
+  let bestLevel = -1;
+  let cumulative = emptyUsage();
 
-  const response = await client.chat.completions.create({
-    model,
-    messages: [
-      { role: "system", content: REFLECTOR_SYSTEM_PROMPT },
-      {
-        role: "user",
-        content: `Garbage-collect these observations, removing outdated or irrelevant entries:\n\n${observations}`,
-      },
-    ],
-    temperature: 0,
-    max_tokens: 4000,
-  });
+  for (let level = 0; level < COMPRESSION_LEVELS.length; level++) {
+    const result = await generateText(apiKey, {
+      instructions: SYSTEM_PROMPT,
+      input: buildPrompt(observations, COMPRESSION_LEVELS[level] ?? ""),
+    });
 
-  const result = response.choices[0]?.message.content?.trim() ?? observations;
-  const inputTokens = response.usage?.prompt_tokens ?? 0;
-  const outputTokens = response.usage?.completion_tokens ?? 0;
+    if (result.usage) cumulative = addUsage(cumulative, result.usage);
 
-  generation?.end({
-    output: result,
-    usage: response.usage
-      ? {
-          input: inputTokens,
-          output: outputTokens,
-          total: response.usage.total_tokens,
-          unit: "TOKENS",
-        }
-      : undefined,
-  });
+    const compressed = extractTag(result.text, "observations") ?? result.text.trim();
+    if (!compressed) continue;
 
-  return { observations: result, inputTokens, outputTokens };
-}
+    const tokens = estimateTokens(compressed);
+    if (tokens < bestTokens) {
+      bestObservations = compressed;
+      bestTokens = tokens;
+      bestLevel = level;
+    }
+
+    if (tokens <= targetTokens) {
+      return { observations: compressed, tokenCount: tokens, compressionLevel: level, usage: cumulative };
+    }
+  }
+
+  return { observations: bestObservations, tokenCount: bestTokens, compressionLevel: bestLevel, usage: cumulative };
+};
